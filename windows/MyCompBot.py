@@ -1688,7 +1688,12 @@ class MyCompBot(tk.Tk):
                 self.tailscale_busy = False
                 self.tailscale_status.set(("Public connection OK: " if ok else "Public connection FAILED: ") + detail)
                 if self.tray_icon is not None:
-                    self.tray_icon.title = f"MyComp Bot - {detail}"
+                    # Windows tray tooltips have a fixed-size buffer. Keep the
+                    # full diagnostic in the window and log.
+                    try:
+                        self.tray_icon.title = "MyComp Bot - Tailscale OK" if ok else "MyComp Bot - Tailscale check failed"
+                    except (OSError, ValueError):
+                        logging.getLogger(__name__).exception("Could not update MyComp Bot tray tooltip")
                 if manual:
                     (messagebox.showinfo if ok else messagebox.showerror)("Tailscale Funnel", detail)
         except queue.Empty:
@@ -2056,6 +2061,8 @@ class MyCompBot(tk.Tk):
 if __name__ == "__main__":
     if _claim_single_instance():
         application = MyCompBot()
+        if "--show" in sys.argv[1:]:
+            application.after_idle(application._show_from_tray)
         application.mainloop()
         if application._closing:
             # Detached tray threads must not keep the old process and its

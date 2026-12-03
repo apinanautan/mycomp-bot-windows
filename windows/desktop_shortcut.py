@@ -22,7 +22,7 @@ def windows_desktop_directory() -> Path:
 
 
 def ensure_desktop_shortcut(root: Path, *, desktop: Path | None = None) -> str:
-    """Create only a missing MyComp Bot.lnk, or repair our own icon.
+    """Create a missing MyComp Bot.lnk, or update our own shortcut.
 
     Returns 'created', 'present', or 'conflict'.  Never overwrites a
     shortcut pointing to another application or another app installation.
@@ -32,6 +32,7 @@ def ensure_desktop_shortcut(root: Path, *, desktop: Path | None = None) -> str:
     root = Path(root).resolve()
     exe = root / ".venv/Scripts/pythonw.exe"
     script = root / "windows/MyCompBot.py"
+    arguments = f'"{script}" --show'
     icon = root / "windows/assets/mycomp-bot.ico"
     if not exe.is_file() or not script.is_file() or not icon.is_file():
         raise FileNotFoundError("MyComp Bot executable, script, or icon is missing")
@@ -50,6 +51,10 @@ def ensure_desktop_shortcut(root: Path, *, desktop: Path | None = None) -> str:
                 str(script).casefold() not in current_script.casefold()):
             return "conflict"
         current_icon = str(link.IconLocation or "")
+        changed = False
+        if current_script.strip().casefold() in {str(script).casefold(), f'"{script}"'.casefold()}:
+            link.Arguments = arguments
+            changed = True
         if not current_icon or (
             current_icon.replace("/", "\\").casefold().endswith(
                 "\\windows\\assets\\mycomp-bot.ico,0"
@@ -57,11 +62,13 @@ def ensure_desktop_shortcut(root: Path, *, desktop: Path | None = None) -> str:
         ):
             if current_icon.casefold() != f"{icon},0".casefold():
                 link.IconLocation = f"{icon},0"
-                link.Save()
+                changed = True
+        if changed:
+            link.Save()
         return "present"
 
     link.TargetPath = str(exe)
-    link.Arguments = f'"{script}"'
+    link.Arguments = arguments
     link.WorkingDirectory = str(root)
     link.IconLocation = f"{icon},0"
     link.Description = "Launch MyComp Bot"

@@ -55,8 +55,12 @@ class DesktopShortcutTests(unittest.TestCase):
             link = Dispatch("WScript.Shell").CreateShortcut(str(link_path))
             self.assertEqual(Path(link.TargetPath).resolve(), (first / ".venv/Scripts/pythonw.exe").resolve())
             self.assertIn("MyCompBot.py", link.Arguments)
+            self.assertTrue(link.Arguments.endswith(" --show"))
             self.assertIn("mycomp-bot.ico", link.IconLocation)
+            link.Arguments = f'"{first / "windows/MyCompBot.py"}"'
+            link.Save()
             self.assertEqual(ensure_desktop_shortcut(first, desktop=desktop), "present")
+            self.assertTrue(Dispatch("WScript.Shell").CreateShortcut(str(link_path)).Arguments.endswith(" --show"))
 
             other = fake_app("Other Product")
             self.assertEqual(ensure_desktop_shortcut(other, desktop=desktop), "conflict")

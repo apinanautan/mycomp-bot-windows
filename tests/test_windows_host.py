@@ -2,7 +2,7 @@ import os
 import queue
 import subprocess
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 
 @unittest.skipUnless(os.name == "nt", "Windows host only")
@@ -14,6 +14,37 @@ class WindowsHostTests(unittest.TestCase):
             patcher = patch.object(app, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_tray_tooltip_cannot_stop_shortcut_polling(self):
+        from windows import MyCompBot as app
+
+        for tray_error in (None, OSError("notification area unavailable")):
+            with self.subTest(tray_error=tray_error):
+                instance = MagicMock()
+                instance._closing = False
+                instance.process = instance.remote_commander_process = None
+                instance.tunnel_queue = queue.Queue()
+                instance.tailscale_discovery_queue = queue.Queue()
+                instance.tailscale_queue = queue.Queue()
+                detail = "⚠️" * 200
+                instance.tailscale_queue.put((False, False, detail))
+                title = PropertyMock(side_effect=tray_error)
+                with patch.object(type(instance.tray_icon), "title", title, create=True), \
+                     patch.object(app, "SHOW_WINDOW_REQUEST") as request, \
+                     patch.object(app, "COMMANDS"), \
+                     patch.object(app.urllib.request, "urlopen", side_effect=OSError):
+                    request.exists.side_effect = [False, True]
+                    if tray_error:
+                        with self.assertLogs(app.__name__, level="ERROR"):
+                            app.MyCompBot._poll(instance)
+                    else:
+                        app.MyCompBot._poll(instance)
+                    instance.after.assert_called_once_with(200, instance._poll)
+                    app.MyCompBot._poll(instance)
+                    request.unlink.assert_called_once_with(missing_ok=True)
+                    instance._show_from_tray.assert_called_once()
+                title.assert_called_once_with("MyComp Bot - Tailscale check failed")
+                instance.tailscale_status.set.assert_called_once_with("Public connection FAILED: " + detail)
 
     def test_bridge_actions_are_routed_to_uia_automation(self):
         """Every action the windows_ui capability forwards to the bridge must be

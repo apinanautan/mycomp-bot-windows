@@ -230,6 +230,7 @@ class AppUpdateTests(unittest.TestCase):
             self.assertIn("if(-not (Test-Path -LiteralPath $desktop))", ps)
             self.assertIn("$shortcut=$shell.CreateShortcut($desktop)", ps)
             self.assertIn("$shortcut.TargetPath=$newExe", ps)
+            self.assertEqual(ps.count("$newScript+[char]34+' --show'"), 2)
             self.assertIn("$shortcut.IconLocation=$newIcon+',0'", ps)
             self.assertIn("$managedIcon=", ps)
             self.assertIn(" -or $managedIcon)", ps)
