@@ -35,8 +35,19 @@ class Transform:
         for attr in ("t","r","s"):
             vars(getattr(self,attr)).update(vars(getattr(other,attr)))
 
+class Key:
+    def __init__(self): self.time=Time(0); self.tr=Transform()
+    def GetTime(self): return self.time
+    def GetTransform(self): return self.tr
+    def GetTransitionType(self): return "linear"
+    def GetTransitionStrength(self): return 50.0
+
+
 class Control:
     def __init__(self): self.tr=Transform()
+    def GetKeyCount(self): return 2
+    def GetTransformKeyAt(self,index,key):
+        key.time=Time(index*6000);key.tr.copy(self.tr);return 1
     def GetValue(self,t,tr): tr.copy(self.tr); return 1
     def SetValue(self,t,tr): self.tr.copy(tr); return 1
 
@@ -44,11 +55,17 @@ class Clip:
     def __init__(self): self.transition=Time(0)
     def GetTransitionRange(self): return self.transition
     def SetTransitionRange(self,t): self.transition=t; return 1
+    def GetClipLength(self): return Time(12000)
+    def GetLength(self): return Time(9000)
+    def GetLastKeyTime(self): return Time(9000)
+    def ClipTimeToSceneTime(self,t): return Time(t.v+6000)
+    def GetControl(self,key,bone): return Control()
 
 class Component:
     def __init__(self): self.clips=[Clip(),Clip()]
     def GetClipCount(self): return len(self.clips)
     def GetClip(self,i): return self.clips[i]
+    def GetRootBone(self): return SimpleNamespace(GetName=lambda:"Root")
 
 class Obj:
     def __init__(self,name,group):
@@ -90,7 +107,8 @@ def fake_rl():
         SetTime=lambda t:put("time",t))
     return SimpleNamespace(RScene=scene,RGlobal=g,RTime=Time,RTransform=Transform,
         RStatus=SimpleNamespace(Success=1,Failure=-1),EObjectType_Light=7,
-        GetFrameIndex=lambda t,fps:fps.GetFrameIndex(t))
+        GetFrameIndex=lambda t,fps:fps.GetFrameIndex(t),
+        IndexedFrameTime=lambda frame,fps:Time(round(frame*6000/60)),RTransformKey=Key)
 
 class NativeContractTests(unittest.TestCase):
     def setUp(self):
@@ -104,6 +122,8 @@ class NativeContractTests(unittest.TestCase):
           "list_objects":{"kind":"avatar"},"inspect":{"kind":"prop","name":"Prop"},
           "camera_info":{"name":"Cam"},"light_info":{"name":"Light"},
           "materials":{"kind":"avatar","name":"Actor"},"motion_info":{"name":"Actor"},
+          "animation_keys":{"kind":"camera","name":"Cam","frames":[0,30,60]},
+          "motion_layer_keys":{"name":"Actor","clip_index":0},
           "select_object":{"kind":"avatar","name":"Actor"},"set_time":{"seconds":2},
           "activate_camera":{"name":"Cam"},"clone_camera":{"name":"Cam","new_name":"Cam2"},
           "camera_set_lens":{"name":"Cam","seconds":1,"focal_length_mm":85},
@@ -126,6 +146,33 @@ class NativeContractTests(unittest.TestCase):
         self.assertEqual(light["multiplier"],0.5)
         self.assertEqual(light["multiplier_seconds"],2.0)
         self.assertEqual(n.dispatch(self.rl,"motion_info",{"name":"Actor"})["items"][1]["transition_seconds"],0.3)
+    def test_animation_keys_sample_without_moving_playhead(self):
+        before=n._timeline(self.rl)
+        report=n.dispatch(self.rl,"animation_keys",{"kind":"camera","name":"Cam","limit":1,"offset":1,"frames":[0,30,60]})
+        self.assertEqual(report["total"],2)
+        self.assertEqual(report["items"][0]["scene_frame"],60)
+        self.assertEqual([s["seconds"] for s in report["samples"]],[0,0.5,1])
+        self.assertEqual(n._timeline(self.rl),before)
+        clip=n.dispatch(self.rl,"motion_info",{"name":"Actor","limit":1})["items"][0]
+        self.assertEqual(clip["clip_length_seconds"],2)
+        self.assertEqual(clip["clip_zero_scene_frame"],60)
+        layer=n.dispatch(self.rl,"motion_layer_keys",{"name":"Actor","clip_index":0})
+        self.assertEqual(layer["items"][1]["scene_frame"],120)
+        self.assertEqual(layer["time_domain"],"clip")
+        self.assertEqual(n._timeline(self.rl),before)
+        for frames in ([True],[1,1],list(range(33)),[-1],[601]):
+            with self.assertRaises(ValueError):
+                n.dispatch(self.rl,"animation_keys",{"kind":"camera","name":"Cam","frames":frames})
+
+    def test_native_frame_conversion_at_supported_rates(self):
+        for fps in (24, 25, 30, 60, 120):
+            with self.subTest(fps=fps):
+                self.rl.RGlobal.GetFps=lambda:fps
+                self.rl.GetFrameIndex=lambda t,r:round(t.v*r/6000)
+                self.rl.IndexedFrameTime=lambda frame,r:Time(round(frame*6000/r))
+                self.assertEqual(n._seconds(n._frame_time(self.rl,fps)),1.0)
+                self.assertEqual(n._frame_index(self.rl,n._frame_time(self.rl,fps+1)),fps+1)
+
     def test_validation_is_idempotent(self):
         for action,args in [("camera_info",{"name":"Cam"}),("light_info",{"name":"Light"}),("list_objects",{"kind":"prop"}),("motion_info",{"name":"Actor"})]:
             once=n.validate(action,args);self.assertEqual(n.validate(action,once),once)
@@ -223,6 +270,16 @@ class NativeContractTests(unittest.TestCase):
                     self.assertEqual(status["status"],"completed")
                     self.assertFalse(status["results"][0]["write_enabled"])
                     self.assertFalse(req.call_args.kwargs["allow_write"])
+                    req.return_value={"data":{"actions":["status","scene","motion_info","set_time"]}}
+                    legacy=asyncio.run(fn(action="status"))["results"][0]
+                    self.assertEqual(legacy["supported_read_actions"],["motion_info","scene","status"])
+                    self.assertIn("animation_keys",legacy["unavailable_read_actions"])
+                    self.assertIn("set_time",legacy["disabled_write_actions"])
+                    self.assertNotIn("set_time",legacy["data"]["actions"])
+                    req.return_value={"data":{"actions":sorted(n.FIELDS)}}
+                    modern=asyncio.run(fn(action="status"))["results"][0]
+                    self.assertEqual(modern["experimental_read_actions"],["animation_keys","motion_layer_keys"])
+                    self.assertEqual(set(modern["supported_read_actions"]),n.READ)
                 with patch.object(n,"request",side_effect=n.NativeBridgeError("uncertain")):
                     fail=asyncio.run(fn(action="scene"));self.assertEqual(fail["status"],"failed");self.assertFalse(fail["error"]["retryable"])
             finally:srv._mycomp_resources.close()

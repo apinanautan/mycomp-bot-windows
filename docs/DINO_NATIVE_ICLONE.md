@@ -1,6 +1,6 @@
 # Dino Native iClone — v1.1.70 Preview
 
-The optional `iclone_native` MCP tool has 20 fixed typed actions. It does not run Ai-iclone.exe, arbitrary Python, shell commands, paths, or eval. The old `ai_iclone` endpoint remains a retired compatibility notice. Only the ten read-only actions are enabled in this stable release.
+The optional `iclone_native` MCP tool has 22 fixed typed actions. It does not run Ai-iclone.exe, arbitrary Python, shell commands, paths, or eval. The old `ai_iclone` endpoint remains a retired compatibility notice. Only the twelve read-only actions are enabled in this stable release.
 
 ## Install and test
 
@@ -11,7 +11,7 @@ The optional `iclone_native` MCP tool has 20 fixed typed actions. It does not ru
 
 ## Action groups
 
-- Read: status, scene, selection, timeline, list_objects, inspect, camera_info, light_info, materials, motion_info.
+- Read: status, scene, selection, timeline, list_objects, inspect, camera_info, light_info, materials, motion_info, animation_keys, motion_layer_keys.
 - Scene-changing action names remain in the API for compatibility, but every write is rejected, even with elevated/full permissions and a write-enabled older bridge. The stable OpenPlugin starts read-only; -EnableWrites is rejected by its installer.
 
 Use exact names, seconds and centimeters. Native writes remain disabled until disposable-scene live validation is complete. This release does not implement arbitrary scripts, destructive operations, file loading, saving or rendering.
@@ -19,3 +19,11 @@ Use exact names, seconds and centimeters. Native writes remain disabled until di
 ## Compatibility and verification
 
 Native reads passed 14/14 requests on real iClone 8. Native writes have simulated coverage, not live mutation certification. Machines without iClone do not need the add-on or RLPy. The stable release requires Windows and the existing Dino Python 3.11+ dependencies. Other operating systems and untested processor architectures are not certified. Stable auto-updates do not select prereleases. No new public server or connection credentials are needed.
+
+
+## Animation inspection
+Use animation_keys for a paginated actual object transform track (up to 50 keys per page) and up to 32 explicit project frame samples, without changing the playhead. Use motion_info for reported clip duration, reported last key time and clip-zero scene mapping. Use motion_layer_keys for the root bone's Layer controller for one body clip. A missing layer is not evidence that the actor is unanimated. Object transforms and motion layer keys are not the final evaluated skeleton pose. An older bridge may lack these actions; check status before calling. Native writes stay disabled.
+
+The two new animation read actions are experimental: simulated regression checks pass, but live verification in a matching bridge was blocked by the active iClone session. The MCP status response lists supported_read_actions and unavailable_read_actions for the actual loaded bridge; disabled_write_actions is separate. Use only supported actions. Existing bridge files are not overwritten by an engine update.
+
+Official references: https://wiki.reallusion.com/IC_8_Python_API:Dealing_With_Custom_FPS ; https://wiki.reallusion.com/IC8_Python_API:RLPy_RTransformControl ; https://wiki.reallusion.com/IC8_Python_API:RLPy_RIClip ; https://wiki.reallusion.com/IC_8_Python_API:End_Effector_Animation .

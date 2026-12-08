@@ -70,6 +70,11 @@ class WindowsMcpExtensionTests(unittest.TestCase):
         result = self.call("diagnostics")
         item = result["results"][0]
         self.assertEqual(item["tool_count"], 17)
+        self.assertEqual(len(item["tools"]), 17)
+        self.assertIn("rustwtm", item["tools"])
+        self.assertIn("iclone_native", item["tools"])
+        self.assertIn("mycomp-operator", item["skill_catalog"]["names"])
+        self.assertTrue(item["skill_catalog"]["version"])
         self.assertEqual(item["permission_level"], "elevated")
         self.assertNotIn("token", str(item).lower())
         self.assertNotIn("api_key", str(item).lower())

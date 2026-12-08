@@ -13,7 +13,10 @@ class SkillsInstructionsTests(unittest.TestCase):
         self.assertIn(f"/tree/v{version}/skills", text)
         for name in ("codex-luna", "fast-batch", "mycomp-operator", "tidmunz-studio-ai-operator"):
             self.assertIn(name, text)
-        self.assertIn("without asking", text)
+        self.assertIn("approved mechanism", text)
+        self.assertIn("diagnostics", text)
+        self.assertIn("iclone_native", text)
+        self.assertIn("rustwtm", text)
 
     def test_missing_files_fall_back_safely(self):
         with tempfile.TemporaryDirectory() as directory:

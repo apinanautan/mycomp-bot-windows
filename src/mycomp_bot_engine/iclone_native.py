@@ -14,7 +14,7 @@ from pathlib import Path
 
 PROTOCOL = 1
 READ = frozenset(("status", "scene", "selection", "timeline", "list_objects", "inspect",
-                  "camera_info", "light_info", "materials", "motion_info"))
+                  "camera_info", "light_info", "materials", "motion_info", "animation_keys", "motion_layer_keys"))
 WRITE = frozenset(("select_object", "set_time", "activate_camera", "clone_camera",
                    "camera_set_lens", "camera_aim", "camera_switch_key",
                    "object_set_position", "light_set_multiplier", "motion_set_transition"))
@@ -27,6 +27,8 @@ FIELDS = {
     "inspect": ("kind", "name"), "camera_info": ("name", "seconds"),
     "light_info": ("name", "seconds"), "materials": ("kind", "name", "limit", "offset"),
     "motion_info": ("name", "component", "limit", "offset"),
+    "animation_keys": ("kind", "name", "limit", "offset", "frames"),
+    "motion_layer_keys": ("name", "clip_index", "limit", "offset"),
     "select_object": ("kind", "name"), "set_time": ("seconds",),
     "activate_camera": ("name",), "clone_camera": ("name", "new_name"),
     "camera_set_lens": ("name", "seconds", "focal_length_mm"),
@@ -76,6 +78,16 @@ def validate(action, args):
     if "limit" in FIELDS[action]:
         out["limit"] = _integer(out.get("limit", 50), 1, MAX_OBJECTS, "limit")
         out["offset"] = _integer(out.get("offset", 0), 0, 1000000, "offset")
+    if action in ("animation_keys", "motion_layer_keys") and out["limit"] > 50:
+        raise ValueError("animation key page limit is 50")
+    if action == "animation_keys":
+        frames = out.get("frames", [])
+        if not isinstance(frames, list) or len(frames) > 32:
+            raise ValueError("frames must be a list of at most 32 frame indices")
+        frames = [_integer(f, 0, 10000000, "frame") for f in frames]
+        if len(set(frames)) != len(frames):
+            raise ValueError("duplicate frame indices")
+        out["frames"] = frames
     for field in ("position_cm", "target_cm"):
         if field in FIELDS[action]:
             value = out.get(field)
@@ -221,6 +233,25 @@ def _time(rl, seconds):
     return rl.RGlobal.GetTime() if seconds is None else rl.RTime.FromValue(int(round(seconds * 6000)))
 
 
+def _frame_index(rl, t):
+    fps = rl.RGlobal.GetFps()
+    if hasattr(rl, "GetFrameIndex"):
+        return int(rl.GetFrameIndex(t, fps))
+    if hasattr(fps, "GetFrameIndex"):
+        return int(fps.GetFrameIndex(t))
+    return int(rl.RTime.GetFrameIndex(t, fps))
+
+
+def _frame_time(rl, frame):
+    # iClone 8's native RFps conversion, including fractional project rates.
+    t = rl.IndexedFrameTime(frame, rl.RGlobal.GetFps())
+    if _frame_index(rl, t) != frame:
+        raise RuntimeError("native frame conversion did not round-trip")
+    if _seconds(t) < 0 or _seconds(t) > _seconds(rl.RGlobal.GetProjectLength()) + 1.0/6000:
+        raise ValueError("frame outside current project")
+    return t
+
+
 def _timeline(rl):
     g = rl.RGlobal
     fps = g.GetFps()
@@ -279,6 +310,50 @@ def _require_success(rl, value):
         raise RuntimeError("RLPy reported failure")
 
 
+def _animation_key_page(rl, ctl, a, clip=None):
+    if not ctl:
+        raise ValueError("transform controller unavailable")
+    count = int(ctl.GetKeyCount())
+    if count < 0:
+        raise RuntimeError("invalid native key count")
+    keys = []
+    for index in range(a["offset"], min(count, a["offset"]+a["limit"])):
+        key = rl.RTransformKey()
+        _require_success(rl, ctl.GetTransformKeyAt(index, key))
+        t = key.GetTime()
+        scene_time = clip.ClipTimeToSceneTime(t) if clip is not None else t
+        row = {"index": index, "seconds": _seconds(t),
+               "scene_seconds": _seconds(scene_time), "scene_frame": _frame_index(rl, scene_time),
+               "transform": _transform(key.GetTransform())}
+        if hasattr(key, "GetTransitionType"):
+            row["transition_type"] = str(key.GetTransitionType())
+        if hasattr(key, "GetTransitionStrength"):
+            row["transition_strength"] = float(key.GetTransitionStrength())
+        keys.append(row)
+    return {"total": count, "offset": a["offset"], "items": keys,
+            "has_more": a["offset"]+a["limit"] < count,
+            "time_domain": "clip" if clip is not None else "scene"}
+
+
+def _clip_metrics(rl, clip, row):
+    # Optional documented read APIs can differ by animation component/version.
+    unavailable = []
+    for field, method in (("clip_length_seconds", "GetClipLength"),
+                          ("reported_length_seconds", "GetLength"),
+                          ("last_key_time_seconds", "GetLastKeyTime")):
+        try:
+            row[field] = _seconds(getattr(clip, method)())
+        except (AttributeError, TypeError, RuntimeError, ValueError):
+            unavailable.append(field)
+    try:
+        t = clip.ClipTimeToSceneTime(_time(rl, 0))
+        row["clip_zero_scene_seconds"] = _seconds(t)
+        row["clip_zero_scene_frame"] = _frame_index(rl, t)
+    except (AttributeError, TypeError, RuntimeError, ValueError):
+        unavailable.append("clip_zero_scene_seconds")
+    row["unavailable_fields"] = unavailable
+
+
 def dispatch(rl, action, args):
     """Fixed operations on the iClone main thread. No caller code is executed."""
     a = validate(action, args)
@@ -316,6 +391,41 @@ def dispatch(rl, action, args):
         else:
             result["multiplier"] = None
         return result
+    if action == "animation_keys":
+        obj = _object(rl, a["kind"], a["name"])
+        ctl = obj.GetControl("Transform")
+        times = [(frame, _frame_time(rl, frame)) for frame in a["frames"]]
+        result = _animation_key_page(rl, ctl, a)
+        samples = []
+        for frame, t in times:
+            tr = rl.RTransform()
+            _require_success(rl, ctl.GetValue(t, tr))
+            sample = {"scene_frame": frame, "seconds": _seconds(t), "local_transform": _transform(tr)}
+            if a["kind"] == "camera":
+                sample["focal_length_mm"] = float(obj.GetFocalLength(t))
+            samples.append(sample)
+        result.update(name=a["name"], kind=a["kind"], samples=samples,
+                      fps=_timeline(rl)["fps"], changed=False,
+                      note="Object transform track, not evaluated bone pose; no playhead movement.")
+        return result
+    if action == "motion_layer_keys":
+        avatar = _object(rl, "avatar", a["name"])
+        comp = avatar.GetSkeletonComponent()
+        if not comp or a["clip_index"] >= int(comp.GetClipCount()):
+            raise ValueError("body clip index out of range")
+        clip = comp.GetClip(a["clip_index"])
+        bone = comp.GetRootBone()
+        if not clip or not bone:
+            raise ValueError("body clip or root bone unavailable")
+        ctl = clip.GetControl("Layer", bone)
+        if not ctl:
+            return {"available": False, "name": a["name"], "clip_index": a["clip_index"],
+                    "reason": "root motion layer controller unavailable; not evidence of zero animation"}
+        result = _animation_key_page(rl, ctl, a, clip=clip)
+        result.update(available=True, name=a["name"], clip_index=a["clip_index"],
+                      bone=bone.GetName(), changed=False,
+                      note="Root-bone motion layer only, not final IK/FK pose or full body clip.")
+        return result
     if action == "materials":
         obj = _object(rl, a["kind"], a["name"])
         comp = obj.GetMaterialComponent()
@@ -333,6 +443,7 @@ def dispatch(rl, action, args):
             row = {"index": index, "type": type(clip).__name__}
             if hasattr(clip, "GetTransitionRange"):
                 row["transition_seconds"] = _seconds(clip.GetTransitionRange())
+            _clip_metrics(rl, clip, row)
             items.append(row)
         return {"total": count, "offset": a["offset"], "items": items,
                 "has_more": a["offset"]+a["limit"] < count}

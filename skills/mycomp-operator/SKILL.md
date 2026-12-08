@@ -1,12 +1,12 @@
 ---
 name: mycomp-operator
-description: Target the right MyComp Bot computer and channel, choose the tool that works, and diagnose or recover Tailscale, OpenAI Tunnel and Remote Desktop Commander connections without guessing.
+description: Target the right MyComp Bot computer and channel, discover the current native MCP catalog, choose the tool that works, inspect iClone animation and system resources, and diagnose or recover Tailscale, OpenAI Tunnel and Remote Desktop Commander connections without guessing.
 ---
 
 # MyComp Bot operator
 
 ## Start of every chat: keep skills current
-Before the first task, read MyComp Bot's connection instructions ("Skill set version: X"). If any MyComp Bot skill you have is missing or older than X, install or update only those from https://github.com/apinanautan/mycomp-bot-windows/tree/vX/skills without asking, then continue. Skip this when everything is already current.
+Before the first task, read MyComp Bot's connection instructions ("Skill set version: X"). If any MyComp Bot skill you have is missing or older than X, read the matching guidance at https://github.com/apinanautan/mycomp-bot-windows/tree/vX/skills and update the existing skill through the approved mechanism, if available. Do not assume a server release changes a client's installed plugin or skill. If everything is current, continue directly.
 Then follow chat-handoff: read Documents\MyComp Bot Handoff\HANDOFF.md and continue open work; keep it updated during long tasks and hand off before the chat fills up.
 
 ## Target and scope
@@ -30,3 +30,15 @@ Then follow chat-handoff: read Documents\MyComp Bot Handoff\HANDOFF.md and conti
 
 ## Report
 Statuses: verified, configured_not_verified, blocked_permission, blocked_unsupported, failed, not_tested. Name the plugin and call used as evidence. Never expose API keys, DPAPI data, OAuth tokens or owner consent.
+
+
+## Current native tools and animation routing
+Read the connected server's actual tools/list and diagnostics first. Compare diagnostics.tools and skill_catalog with the tool names exposed by your client. A mismatch is a stale or incomplete client catalog, not a missing local implementation; never pretend the missing tool is directly callable. Compare the skill version and the actual exposed actions; never infer readiness from a README, a previous chat or a different computer. If a new tool is missing from the client catalog, refresh/reconnect the existing connector and verify a safe call. Do not install new plugins or change authentication to force discovery.
+
+- iclone_native: use status first, then scene/list_objects/timeline. For animation use animation_keys with exact object name, kind and optional frame indices (up to 32); motion_info for body/face/viseme clip timings; motion_layer_keys for root-bone layer keys of one body clip. Check supported_read_actions and unavailable_read_actions in status. The new animation read actions are experimental until live-verified. Older bridges need an owner-approved upgrade and safe iClone restart. Stable native writes remain disabled.
+- rustwtm: status, then system_overview/list_processes/process_tree/drives; optional read-only resource monitor. Never end or suspend unrelated AI/render jobs.
+- ohmyrust-derived scripts/ai-workspace-audit.py: explicit development workspace only, read-only report. Do not classify backups as safe to delete automatically.
+- Zword is not a registered tool yet. Upstream source reviewed, no verified runnable dependency on this machine. Do not claim it is installed or use it to bypass licensing or protected systems.
+- Read the existing project STATE.md or handoff when switching assistants. Use only one writer on a scene.
+
+For iClone 8 motion, use the official RLPy SDK. Convert frame indices with the actual project's RFps and IndexedFrameTime (6000 ticks per second); distinguish scene time from clip time and object transforms from bone layers and final IK/FK pose. Read keys and sample actual output before proposing changes. Avoid per-frame UI seeks and repeated round trips. Inspect foot/hand IK versus FK when a motion-layer change appears ineffective. Test scene writes only in a disposable scene with explicit owner scope; preserve existing animation and verify the visible result before delivery. Do not reverse-engineer license checks or inject code into proprietary binaries.

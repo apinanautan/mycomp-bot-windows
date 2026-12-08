@@ -551,3 +551,11 @@ This preview adds bounded Windows file search, desktop MCP fixes and an optional
 - Native iClone inspection is read-only in this stable release. All native write requests are blocked at the MCP boundary, and the stable OpenPlugin and installer also prevent write enablement. The retired ai_iclone compatibility endpoint does not launch Ai-iclone.exe.
 - Existing user settings, authentication and connection routes remain unchanged. RustWTM and iClone bridges remain optional; install them only on machines that need them. No global agent settings are changed. Other OSes and untested architectures are not certified.
 - Previous preview installations can use the same normal stable update. The optional Check Preview Updates action is not required.
+
+
+## v1.1.73 Stable - tool discovery and animation inspection
+
+- The existing diagnostics tool reports the registered MCP names, bundled skill catalog/version and optional integration status guidance. The mycomp-operator skill teaches how to compare server and client catalogs; updating the Windows app does not automatically refresh every GPT plugin's tool definitions.
+- Native iClone status reports the actual loaded bridge's supported read actions separately from blocked writes. The new experimental animation_keys and motion_layer_keys actions use documented RLPy APIs; they support paginated keys and bounded frame sampling without moving the playhead. Unit checks pass, but matching-bridge live validation is pending. Older bridges keep their existing read actions. Stable native scene writes remain blocked.
+- Zword was reviewed at source level, but no verified executable is available, so it is not advertised as an installed tool.
+- Use the normal Update MyComp Bot button. Optional add-on changes require a safe iClone restart and explicit local installation. No external AI client settings, project files or license systems are changed.
