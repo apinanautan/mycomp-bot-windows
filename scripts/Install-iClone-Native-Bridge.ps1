@@ -4,7 +4,8 @@ param(
     [string]$OpenPlugin,
     [string]$DataDirectory,
     [switch]$EnableWrites,
-    [switch]$DiscoverOnly
+    [switch]$DiscoverOnly,
+    [switch]$Upgrade
 )
 $ErrorActionPreference = 'Stop'
 if ($EnableWrites) { throw 'Native iClone writes are disabled in this stable release.' }
@@ -81,6 +82,19 @@ if (-not $DataDirectory) {
 if (-not [IO.Path]::IsPathRooted($DataDirectory)) { throw 'DataDirectory must be an absolute local path.' }
 $runtime = Join-Path ([IO.Path]::GetFullPath($DataDirectory)) 'runtime\iclone-native'
 $target = Join-Path $pluginRoot 'DinoNativeBridge'
+function Get-NormalizedSourceHash([string]$Path) {
+    $utf8 = [Text.UTF8Encoding]::new($false,$true)
+    $text = [IO.File]::ReadAllText($Path,$utf8).Replace([string][char]13+[char]10,[string][char]10)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($hash.ComputeHash($utf8.GetBytes($text)))).Replace('-','').ToLowerInvariant() }
+    finally { $hash.Dispose() }
+}
+function Assert-OrdinaryItem([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing reparse point: $Path"
+    }
+}
 if (Test-Path -LiteralPath $target) {
     # Never overwrite a plugin or change its owner write choice implicitly.
     $configPath = Join-Path $target 'bridge_config.json'
@@ -98,7 +112,90 @@ if (Test-Path -LiteralPath $target) {
             return
         }
     }
-    throw 'DinoNativeBridge already exists with different content or settings. Close iClone, review/backup that plugin and select a safe update; this installer does not overwrite it.'
+    if (-not $Upgrade) {
+        throw 'DinoNativeBridge already exists. Close iClone and use -Upgrade for a recognized read-only release; unrecognized files are never overwritten.'
+    }
+    foreach ($path in @($pluginRoot,$target,$configPath,$installedModule,$installedLoader)) {
+        Assert-OrdinaryItem $path
+    }
+    if (($old.runtime_root -ne $runtime) -or ($old.allow_write -isnot [bool]) -or $old.allow_write -or
+        (@($old.PSObject.Properties.Name | Sort-Object) -join ',') -ne 'allow_write,runtime_root') {
+        throw 'Existing bridge configuration differs or enables writes. No settings changed.'
+    }
+    # Exact known source pairs from released tags v1.1.70 through v1.1.73, normalized LF.
+    $known = @(
+        '62243f8bb67c49f065d71ba0ec6b961707fc6f9069a6913ddba855f39fa56826:cd8e30ff670fcd370fb2d7f8e2a43d6fb6066ee003df7726f8977905acd83c23',
+        '62243f8bb67c49f065d71ba0ec6b961707fc6f9069a6913ddba855f39fa56826:b254ec02f0aa2ad29dffd53d407b5cf8fe713ca72491ee84ee789fe3f9bf3d86',
+        '0ff07c9310c929261bd0d68eab8898c2fafc50c28a66f6bfdfbebdfb8336e867:b254ec02f0aa2ad29dffd53d407b5cf8fe713ca72491ee84ee789fe3f9bf3d86'
+    )
+    $oldPair = (Get-NormalizedSourceHash $installedModule) + ':' + (Get-NormalizedSourceHash $installedLoader)
+    if ($oldPair -notin $known) { throw 'Unrecognized or edited native bridge. No files changed.' }
+    if (-not $PSCmdlet.ShouldProcess($target,'Upgrade recognized read-only native bridge')) { return }
+    if (@(Get-Process -Name iClone -ErrorAction SilentlyContinue).Count) {
+        throw 'Close iClone safely before upgrading its native bridge. No files changed.'
+    }
+    $stage = Join-Path $pluginRoot ('.DinoNativeBridge-upgrade-' + [Guid]::NewGuid().ToString('N'))
+    $pairs = @(
+        @{source=$module; destination=$installedModule; name='iclone_native.py'},
+        @{source=$loader; destination=$installedLoader; name='main.py'}
+    )
+    $replaced = @()
+    $rolledBack = $false
+    $success = $false
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    try {
+        foreach ($pair in $pairs) {
+            Copy-Item -LiteralPath $pair.source -Destination (Join-Path $stage $pair.name)
+        }
+        if (@(Get-Process -Name iClone -ErrorAction SilentlyContinue).Count) {
+            throw 'iClone started before the upgrade. No files changed.'
+        }
+        if (((Get-NormalizedSourceHash $installedModule) + ':' + (Get-NormalizedSourceHash $installedLoader)) -ne $oldPair) {
+            throw 'Installed files changed during the upgrade. No files changed.'
+        }
+        foreach ($pair in $pairs) {
+            $new = Join-Path $stage $pair.name
+            $rollback = Join-Path $stage ($pair.name + '.rollback')
+            [IO.File]::Replace($new,$pair.destination,$rollback)
+            $replaced += $pair
+        }
+        foreach ($pair in $pairs) {
+            if ((Get-NormalizedSourceHash $pair.source) -ne (Get-NormalizedSourceHash $pair.destination)) {
+                throw 'Installed source verification failed.'
+            }
+        }
+        $success = $true
+    } catch {
+        $failure = $_
+        try {
+            for ($i = $replaced.Count-1; $i -ge 0; $i--) {
+                $pair = $replaced[$i]
+                $failedNew = Join-Path $stage ($pair.name + '.failed-new')
+                [IO.File]::Replace((Join-Path $stage ($pair.name + '.rollback')),$pair.destination,$failedNew)
+            }
+            if (((Get-NormalizedSourceHash $installedModule) + ':' + (Get-NormalizedSourceHash $installedLoader)) -ne $oldPair) {
+                throw 'Original source verification failed after rollback.'
+            }
+            $rolledBack = $true
+        } catch {
+            Write-Warning "Rollback incomplete; retain only this upgrade recovery directory: $stage"
+            throw
+        }
+        throw $failure
+    } finally {
+        if ($success -or $rolledBack) {
+            # Delete only this invocation's own temporary files, not arbitrary user data.
+            foreach ($pair in $pairs) {
+                foreach ($suffix in @('','.rollback','.failed-new')) {
+                    $temp = Join-Path $stage ($pair.name + $suffix)
+                    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+                }
+            }
+            if (@(Get-ChildItem -LiteralPath $stage -Force).Count -eq 0) { Remove-Item -LiteralPath $stage }
+        }
+    }
+    Write-Output 'Upgraded verified read-only native bridge; existing configuration and extra files preserved.'
+    return
 }
 if (-not $PSCmdlet.ShouldProcess($target, "Install Dino Native Bridge (experimental writes enabled: $($EnableWrites.IsPresent))")) { return }
 $stage = Join-Path $pluginRoot ('.DinoNativeBridge-stage-' + [Guid]::NewGuid().ToString('N'))

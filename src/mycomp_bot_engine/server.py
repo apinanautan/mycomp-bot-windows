@@ -807,7 +807,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                 "skill_catalog": skill_catalog(),
                 "optional_integrations": {"iclone_native": "read-only; query status for bridge actions",
                                           "rustwtm": "read-only; query status for installed CLI",
-                                          "workspace_audit": "local script, no automatic deletion",
+                                          "workspace_audit": "local read-only script; filename/extension/age review, no automatic deletion",
                                           "zword": "not registered; upstream executable not verified"},
                 "filesystem_roots_configured": len(settings.allowed_roots),
                 "filesystem_read_limit_bytes": settings.max_read_bytes,

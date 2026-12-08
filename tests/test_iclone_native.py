@@ -56,6 +56,9 @@ class Clip:
     def GetTransitionRange(self): return self.transition
     def SetTransitionRange(self,t): self.transition=t; return 1
     def GetClipLength(self): return Time(12000)
+    def GetSpeed(self): return 1.25
+    def GetLoopCount(self): return 2
+    def GetStartOffset(self): return Time(1500)
     def GetLength(self): return Time(9000)
     def GetLastKeyTime(self): return Time(9000)
     def ClipTimeToSceneTime(self,t): return Time(t.v+6000)
@@ -156,6 +159,9 @@ class NativeContractTests(unittest.TestCase):
         clip=n.dispatch(self.rl,"motion_info",{"name":"Actor","limit":1})["items"][0]
         self.assertEqual(clip["clip_length_seconds"],2)
         self.assertEqual(clip["clip_zero_scene_frame"],60)
+        self.assertEqual(clip["speed"],1.25)
+        self.assertEqual(clip["loop_count"],2)
+        self.assertEqual(clip["start_offset_seconds"],0.25)
         layer=n.dispatch(self.rl,"motion_layer_keys",{"name":"Actor","clip_index":0})
         self.assertEqual(layer["items"][1]["scene_frame"],120)
         self.assertEqual(layer["time_domain"],"clip")
@@ -172,6 +178,12 @@ class NativeContractTests(unittest.TestCase):
                 self.rl.IndexedFrameTime=lambda frame,r:Time(round(frame*6000/r))
                 self.assertEqual(n._seconds(n._frame_time(self.rl,fps)),1.0)
                 self.assertEqual(n._frame_index(self.rl,n._frame_time(self.rl,fps+1)),fps+1)
+
+    def test_reject_transform_write_that_silently_does_nothing(self):
+        control=self.rl.RScene.GetProps()[0].control
+        control.SetValue=lambda t,tr:1
+        with self.assertRaisesRegex(RuntimeError,"position readback"):
+            n.dispatch(self.rl,"object_set_position",{"kind":"prop","name":"Prop","seconds":1,"position_cm":[10,20,30]})
 
     def test_validation_is_idempotent(self):
         for action,args in [("camera_info",{"name":"Cam"}),("light_info",{"name":"Light"}),("list_objects",{"kind":"prop"}),("motion_info",{"name":"Actor"})]:

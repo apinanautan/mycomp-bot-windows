@@ -17,7 +17,9 @@ spec.loader.exec_module(audit)
 
 class WorkspaceAuditTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        # On Windows, the ordinary temporary directory is inside protected
+        # AppData. Use a disposable test folder in this development workspace.
+        self.temp = tempfile.TemporaryDirectory(dir=MODULE.parent.parent)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "work"
         self.root.mkdir()
@@ -75,6 +77,32 @@ class WorkspaceAuditTests(unittest.TestCase):
             link.rmdir()
         else:
             link.unlink()
+
+    def test_rustyfiles_review_rules_are_read_only_and_bounded(self):
+        import time
+        old=time.time()-20*86400
+        for name,content in (("old.BAK",b"1234"),("backup.bak",b"12345678"),
+                             ("~$draft.bak",b"x"),("pending.tmp",b"x"),
+                             ("recent.bak",b"new"),("keep.txt",b"x")):
+            path=self.root/name
+            path.write_bytes(content)
+            if name!="recent.bak":os.utime(path,(old,old))
+        before={p.name:(p.read_bytes(),p.stat().st_mtime_ns) for p in self.root.iterdir() if p.is_file()}
+        result=audit.clean_report(self.root,review_extensions=["*.bak"],review_older_days=7,review_limit=1)
+        preview=result["review"]
+        self.assertEqual(preview["matching_files"],2)
+        self.assertEqual(preview["matching_bytes"],12)
+        self.assertEqual(preview["rows"][0]["path"],"backup.bak")
+        self.assertTrue(preview["truncated"])
+        self.assertFalse(preview["applied"])
+        self.assertTrue(audit.is_partial_download("x.CRDOWNLOAD"))
+        self.assertTrue(audit.is_partial_download(".~lock.x"))
+        self.assertEqual(audit.ext_of(".gitignore"),"")
+        self.assertEqual(before,{p.name:(p.read_bytes(),p.stat().st_mtime_ns) for p in self.root.iterdir() if p.is_file()})
+        with self.assertRaises(ValueError):
+            audit.clean_report(self.root,review_extensions=["../invalid"])
+        with self.assertRaises(ValueError):
+            audit.clean_report(Path.home(),review_extensions=["bak"])
 
     def test_cli_json_and_no_apply(self):
         proc = subprocess.run([sys.executable, str(MODULE), "--cwd", str(self.root), "--json"],

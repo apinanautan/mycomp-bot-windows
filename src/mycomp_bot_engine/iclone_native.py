@@ -244,7 +244,11 @@ def _frame_index(rl, t):
 
 def _frame_time(rl, frame):
     # iClone 8's native RFps conversion, including fractional project rates.
-    t = rl.IndexedFrameTime(frame, rl.RGlobal.GetFps())
+    fps = rl.RGlobal.GetFps()
+    if hasattr(rl, "IndexedFrameTime"):
+        t = rl.IndexedFrameTime(frame, fps)
+    else:
+        t = fps.IndexedFrameTime(frame)
     if _frame_index(rl, t) != frame:
         raise RuntimeError("native frame conversion did not round-trip")
     if _seconds(t) < 0 or _seconds(t) > _seconds(rl.RGlobal.GetProjectLength()) + 1.0/6000:
@@ -265,6 +269,13 @@ def _timeline(rl):
     # iClone 8 returns RFps, not an int. Derive the rate over a long interval
     # to preserve fractional project rates without assuming 60 fps.
     rate = (frame_index(_time(rl, 1000)) - frame_index(_time(rl, 0))) / 1000.0
+    if hasattr(fps, "ToDouble"):
+        try:
+            candidate = float(fps.ToDouble())
+            if math.isfinite(candidate) and candidate > 0 and abs(candidate-rate) <= 0.0011:
+                rate = candidate
+        except (TypeError, RuntimeError, ValueError, OverflowError):
+            pass
     return {"seconds": _seconds(now), "frame": frame_index(now), "fps": rate,
             "start_seconds": _seconds(g.GetStartTime()), "end_seconds": _seconds(g.GetEndTime()),
             "project_seconds": _seconds(g.GetProjectLength())}
@@ -351,6 +362,17 @@ def _clip_metrics(rl, clip, row):
         row["clip_zero_scene_frame"] = _frame_index(rl, t)
     except (AttributeError, TypeError, RuntimeError, ValueError):
         unavailable.append("clip_zero_scene_seconds")
+    for field, method in (("speed", "GetSpeed"), ("loop_count", "GetLoopCount"),
+                          ("start_offset_seconds", "GetStartOffset")):
+        try:
+            value = getattr(clip, method)()
+            row[field] = (_seconds(value) if field == "start_offset_seconds"
+                          else int(value) if field == "loop_count" else float(value))
+            if not math.isfinite(row[field]):
+                raise ValueError("nonfinite clip metadata")
+        except (AttributeError, TypeError, RuntimeError, ValueError, OverflowError):
+            row.pop(field, None)
+            unavailable.append(field)
     row["unavailable_fields"] = unavailable
 
 
@@ -516,7 +538,18 @@ def dispatch(rl, action, args):
         obj.Update()
         verify = rl.RTransform()
         _require_success(rl, ctl.GetValue(t, verify))
-        return {"name": a["name"], "seconds": a["seconds"], "local_transform": _transform(verify)}
+        observed = _transform(verify)
+        if any(not math.isfinite(x) or abs(x-y) > 0.01
+               for x,y in zip(observed["position_cm"], a["position_cm"])):
+            raise RuntimeError("transform position readback did not match")
+        if action == "camera_aim":
+            desired = _aim(a["position_cm"], a["target_cm"])
+            actual = observed["rotation_quaternion_xyzw"]
+            norm = math.sqrt(sum(x*x for x in actual))
+            if not math.isfinite(norm) or norm < 1e-8 or abs(sum(x*y for x,y in zip(actual, desired))/norm) < 0.99999:
+                raise RuntimeError("camera rotation readback did not match")
+        return {"name": a["name"], "seconds": a["seconds"], "local_transform": observed,
+                "verified_at_key": True}
     raise ValueError("unsupported action")
 
 

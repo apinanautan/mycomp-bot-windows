@@ -6,20 +6,102 @@ Copyright (c) 2026 ohmyrust contributors. MIT; see ohmyrust-LICENSE.txt.
 Adaptations: Windows reparse-point protection, bounded traversal, explicit
 incomplete results, and per-child inventory. No deletion or Cargo invocation:
 this is the reporting half of upstream clean, for non-Rust workspaces.
+Optional review filters adapt gelenmedya/rustyfiles@70dd91fbd67c36d017526dcff15226bf16b0bdfa,
+rf-core/src/organize/rule.rs (ext_of, clean_ext, name/age conditions)
+and safety.rs (PARTIAL_EXTS, is_partial_download). MIT; see rustyfiles-LICENSE.txt.
+Only a bounded read-only candidate report, not the original move/recycle planner.
 """
 from __future__ import annotations
 
 import argparse
+import heapq
 import json
 import math
 import os
 from pathlib import Path
 import stat
+import time
+import unicodedata
 from dataclasses import dataclass, asdict
 
 
 SOURCE = "agnogad/ohmyrust@f55a9c41af363deff095355abbb03e91f65508a3"
 DEFAULT_WARNING_MB = 2048.0
+REVIEW_SOURCE = "gelenmedya/rustyfiles@70dd91fbd67c36d017526dcff15226bf16b0bdfa"
+PARTIAL_EXTS = frozenset(("crdownload","part","partial","tmp","temp","download","opdownload",
+                          "!ut","!bt","!qb","bc!","aria2","filepart","downloading",
+                          "unconfirmed","crswap","swp"))
+REVIEW_HIDDEN = getattr(stat,"FILE_ATTRIBUTE_HIDDEN",2) | getattr(stat,"FILE_ATTRIBUTE_SYSTEM",4)
+
+
+def ext_of(name):
+    i = name.rfind(".")
+    return name[i+1:] if 0 < i < len(name)-1 else ""
+
+
+def is_partial_download(name):
+    lower = name.lower()
+    return lower.startswith(("~$", ".~lock.")) or ext_of(lower) in PARTIAL_EXTS
+
+
+def review_fold(text):
+    # NFC + case-insensitive matching; a deliberately smaller subset of
+    # rustyfiles' locale-aware fold_case. No path or wildcard matching.
+    return unicodedata.normalize("NFC",text).lower().replace("\u0307","").replace("\u0131","i")
+
+
+class Review:
+    def __init__(self, root, extensions, contains, older_days, limit, now=None):
+        self.root = root
+        self.extensions = frozenset(review_fold(x.strip().lstrip("*").lstrip(".")) for x in extensions)
+        self.contains = review_fold(contains.strip())
+        if not self.extensions and not self.contains:
+            raise ValueError("review requires an explicit extension or name condition")
+        if "" in self.extensions or len(self.extensions)>32 or any(
+                len(x)>64 or any(c in x for c in "/\\:*?") for x in self.extensions):
+            raise ValueError("invalid review extension")
+        if len(self.contains)>200 or any(c in self.contains for c in "/\\"):
+            raise ValueError("invalid review name condition")
+        if not isinstance(older_days,int) or not 0<=older_days<=36500 or not 1<=limit<=200:
+            raise ValueError("invalid review age or result limit")
+        self.older_days=older_days
+        self.limit=limit
+        self.now=time.time() if now is None else now
+        self.heap=[]
+        self.matched=0
+        self.matched_bytes=0
+        self.skipped=0
+
+    def visit(self,path,info):
+        rel=path.relative_to(self.root)
+        if (any(x.startswith(".") or x.lower() in ("__pycache__","node_modules") for x in rel.parts)
+                or getattr(info,"st_file_attributes",0)&REVIEW_HIDDEN or is_partial_download(path.name)):
+            self.skipped+=1
+            return
+        if self.extensions and review_fold(ext_of(path.name)) not in self.extensions:
+            return
+        if self.contains and self.contains not in review_fold(path.name):
+            return
+        if info.st_mtime<=0 or self.now-info.st_mtime<=self.older_days*86400:
+            return
+        name=str(rel)
+        row={"path":name,"bytes":info.st_size,"modified_epoch_seconds":info.st_mtime,
+             "decision":"review_only"}
+        self.matched+=1
+        self.matched_bytes+=info.st_size
+        item=(info.st_size,name,row)
+        if len(self.heap)<self.limit:
+            heapq.heappush(self.heap,item)
+        elif item[:2]>self.heap[0][:2]:
+            heapq.heapreplace(self.heap,item)
+
+    def result(self,complete):
+        return {"source":REVIEW_SOURCE,"extensions":sorted(self.extensions),"contains":self.contains,
+                "older_than_days":self.older_days,"matching_files":self.matched,
+                "matching_bytes":self.matched_bytes,"safety_skipped":self.skipped,
+                "rows":[item[2] for item in sorted(self.heap,key=lambda x:x[:2],reverse=True)],
+                "truncated":self.matched>len(self.heap),"measurement_complete":complete,
+                "applied":False,"note":"Metadata matches only. Not duplicate detection or permission to delete."}
 REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -49,7 +131,7 @@ def bytes_to_mb(size: int) -> float:
     return math.floor((size / (1024 * 1024)) * 100 + 0.5) / 100
 
 
-def dir_size_bytes(path: Path, *, max_entries: int = 100_000) -> Measure:
+def dir_size_bytes(path: Path, *, max_entries: int = 100_000, review=None) -> Measure:
     """Translation of upstream's iterative stack and symlink_metadata walk.
 
     Unlike upstream, an unmeasured entry is counted and surfaced, never silently
@@ -71,6 +153,8 @@ def dir_size_bytes(path: Path, *, max_entries: int = 100_000) -> Measure:
             elif stat.S_ISREG(info.st_mode):
                 result.bytes += info.st_size
                 result.files += 1
+                if review is not None:
+                    review.visit(current, info)
             elif stat.S_ISDIR(info.st_mode):
                 result.directories += 1
                 # Never allocate an unbounded list for a large directory.
@@ -87,7 +171,8 @@ def dir_size_bytes(path: Path, *, max_entries: int = 100_000) -> Measure:
     return result
 
 
-def clean_report(cwd: Path, *, min_mb: float = 0, max_entries: int = 100_000) -> dict:
+def clean_report(cwd: Path, *, min_mb: float = 0, max_entries: int = 100_000,
+                 review_extensions=(), review_contains="", review_older_days=7, review_limit=50) -> dict:
     """Dry-run report only. Original CleanReport fields are retained.
 
     Here the user explicitly selects the workspace instead of a Cargo ./target.
@@ -104,6 +189,15 @@ def clean_report(cwd: Path, *, min_mb: float = 0, max_entries: int = 100_000) ->
             raise ValueError("workspace path crosses a symlink or reparse point")
     if not cwd.is_dir():
         raise ValueError("workspace must be an existing directory")
+    review=None
+    if review_extensions or review_contains:
+        protected=[Path(x).resolve() for x in (os.environ.get("WINDIR"),os.environ.get("ProgramFiles"),
+                    os.environ.get("ProgramFiles(x86)"),os.environ.get("LOCALAPPDATA"),
+                    os.environ.get("APPDATA")) if x]
+        home=Path.home().resolve()
+        if cwd==Path(cwd.anchor) or cwd==home or any(cwd==p or p in cwd.parents or cwd in p.parents for p in protected):
+            raise ValueError("review requires a specific non-system workspace")
+        review=Review(cwd,review_extensions,review_contains,review_older_days,review_limit)
     rows = []
     count = 0
     complete = True
@@ -115,7 +209,7 @@ def clean_report(cwd: Path, *, min_mb: float = 0, max_entries: int = 100_000) ->
                 total.limit_reached = True
                 complete = False
                 break
-            child = dir_size_bytes(Path(entry.path), max_entries=remaining)
+            child = dir_size_bytes(Path(entry.path), max_entries=remaining, review=review)
             count += child.files + child.directories + child.links_skipped + child.unreadable + child.special_skipped
             for field in ("bytes", "files", "directories", "links_skipped", "unreadable", "special_skipped"):
                 setattr(total, field, getattr(total, field) + getattr(child, field))
@@ -152,6 +246,7 @@ def clean_report(cwd: Path, *, min_mb: float = 0, max_entries: int = 100_000) ->
         "measurement_complete": complete and total.complete,
         "measurement": asdict(total),
         "entries": rows,
+        **({"review": review.result(complete and total.complete)} if review else {}),
     }
 
 
@@ -162,9 +257,15 @@ def main() -> int:
     parser.add_argument("--min-mb", type=float, default=0)
     parser.add_argument("--max-entries", type=int, default=100_000)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--review-ext", action="append", default=[], help="Explicit extension to review; repeat for alternatives")
+    parser.add_argument("--review-contains", default="", help="Optional literal filename substring")
+    parser.add_argument("--review-older-days", type=int, default=7)
+    parser.add_argument("--review-limit", type=int, default=50)
     args = parser.parse_args()
     try:
-        report = clean_report(args.cwd, min_mb=args.min_mb, max_entries=args.max_entries)
+        report = clean_report(args.cwd, min_mb=args.min_mb, max_entries=args.max_entries,
+                              review_extensions=args.review_ext, review_contains=args.review_contains,
+                              review_older_days=args.review_older_days, review_limit=args.review_limit)
     except (OSError, ValueError) as exc:
         parser.exit(2, f"Workspace audit failed: {exc}\n")
     if args.json:
@@ -177,6 +278,11 @@ def main() -> int:
         for row in report["entries"]:
             suffix = "" if row["complete"] else " [partial]"
             print(f"{row['mb']:12.2f} MiB  {row['files']:7d} files  {row['name']}{suffix}")
+        if "review" in report:
+            review=report["review"]
+            print(f"Review candidates: {review['matching_files']} ({bytes_to_mb(review['matching_bytes'])} MiB); not deletion advice")
+            for row in review["rows"]:
+                print(f"{row['bytes']:12d} bytes  {row['path']}")
         print(report["recommendation"])
     return report["exit_code"]
 

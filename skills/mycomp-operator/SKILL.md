@@ -33,11 +33,15 @@ Statuses: verified, configured_not_verified, blocked_permission, blocked_unsuppo
 
 
 ## Current native tools and animation routing
+Use the Windows app's Tools / MCP button (also in its tray menu) to inspect the installed bundle, optional dependency hints and skills. Local inventory is not the client's exposed catalogue. Use diagnostics and a safe actual call to verify the connected server; do not execute capability source merely to list it.
+
 Read the connected server's actual tools/list and diagnostics first. Compare diagnostics.tools and skill_catalog with the tool names exposed by your client. A mismatch is a stale or incomplete client catalog, not a missing local implementation; never pretend the missing tool is directly callable. Compare the skill version and the actual exposed actions; never infer readiness from a README, a previous chat or a different computer. If a new tool is missing from the client catalog, refresh/reconnect the existing connector and verify a safe call. Do not install new plugins or change authentication to force discovery.
 
 - iclone_native: use status first, then scene/list_objects/timeline. For animation use animation_keys with exact object name, kind and optional frame indices (up to 32); motion_info for body/face/viseme clip timings; motion_layer_keys for root-bone layer keys of one body clip. Check supported_read_actions and unavailable_read_actions in status. The new animation read actions are experimental until live-verified. Older bridges need an owner-approved upgrade and safe iClone restart. Stable native writes remain disabled.
 - rustwtm: status, then system_overview/list_processes/process_tree/drives; optional read-only resource monitor. Never end or suspend unrelated AI/render jobs.
 - ohmyrust-derived scripts/ai-workspace-audit.py: explicit development workspace only, read-only report. Do not classify backups as safe to delete automatically.
+- For a known development workspace, the workspace audit's optional review filters can list matching older files by extension/name, excluding partial downloads, lock files, hidden/system and dot-path entries. A match is not proof of waste or authorization to delete. Use the existing audit, not a separate organizer or automatic cleanup.
+- A recognized, read-only older native bridge may be upgraded only after a safe iClone close with the explicit -Upgrade installer option. Check -WhatIf first; preserve unknown/custom installations. Do not claim the new bridge is active before verifying the actual loaded bridge.
 - Zword is not a registered tool yet. Upstream source reviewed, no verified runnable dependency on this machine. Do not claim it is installed or use it to bypass licensing or protected systems.
 - Read the existing project STATE.md or handoff when switching assistants. Use only one writer on a scene.
 
