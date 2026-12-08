@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
+import io
 import json
 import os
+import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -130,12 +134,140 @@ def check_checkout(root: Path) -> None:
             raise RuntimeError("This source checkout has local changes. Save them before updating, or update an installed app copy.")
 
 
-def install_dependencies(root: Path, log) -> None:
+# Pinned upstream Windows x64 release. Existing byte-identical executables
+# can be reused; never execute an unverified PATH candidate or a remote script.
+UV_VERSION = "0.12.21"
+UV_ARCHIVE_URL = "https://github.com/astral-sh/uv/releases/download/0.12.21/uv-x86_64-pc-windows-msvc.zip"
+UV_ARCHIVE_SIZE = 17992232
+UV_ARCHIVE_SHA256 = "5d223efa0bf00208c3853246af09420419dfbd352536aa6bb8163d6170e23890"
+UV_EXE_SHA256 = "15523ea73d7a313f214a1fa2a2c1f0e5d93c0d762b52fb6ddecfcc33c3003401"
+
+
+def ordinary_path(path: Path) -> bool:
+    try:
+        info = path.lstat()
+        return not stat.S_ISLNK(info.st_mode) and not (
+            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    except OSError:
+        return False
+
+
+def digest_file(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def verified_uv(path: Path) -> bool:
+    try:
+        return (path.is_absolute() and ordinary_path(path) and path.is_file()
+                and path.resolve() == path and path.stat().st_size <= 100_000_000
+                and digest_file(path) == UV_EXE_SHA256)
+    except (OSError, ValueError):
+        return False
+
+
+def ensure_uv(data: Path, log) -> Path | None:
+    if os.name != "nt" or platform.machine().upper() not in {"AMD64", "X86_64"}:
+        print("uv: pinned Windows x64 binary unavailable for this architecture; using pip.", file=log, flush=True)
+        return None
+    target = data / "optional-tools" / "uv" / UV_VERSION / "uv.exe"
+    path_candidate = shutil.which("uv.exe")
+    for candidate in (target, Path.home() / ".local/bin/uv.exe",
+                      Path(path_candidate) if path_candidate else None):
+        if candidate is not None and verified_uv(candidate):
+            print(f"uv {UV_VERSION}: reused verified original executable.", file=log, flush=True)
+            return candidate
+    try:
+        # Do not overwrite an unrecognized executable or redirected directory.
+        for part in (data, data/"optional-tools", target.parent.parent, target.parent):
+            if part.exists() and (not ordinary_path(part) or not part.is_dir()):
+                raise ValueError("Unsafe uv installation directory")
+        if target.exists() or target.is_symlink():
+            raise ValueError("Unrecognized existing optional uv executable")
+        req = urllib.request.Request(UV_ARCHIVE_URL, headers={"User-Agent": "MyComp-Bot-Updater"})
+        with urllib.request.urlopen(req, timeout=20) as response:
+            archive = response.read(UV_ARCHIVE_SIZE + 1)
+        if len(archive) != UV_ARCHIVE_SIZE or hashlib.sha256(archive).hexdigest() != UV_ARCHIVE_SHA256:
+            raise ValueError("uv archive digest mismatch")
+        with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+            entries = [item for item in zipped.infolist()
+                       if not item.is_dir() and PurePosixPath(item.filename).name == "uv.exe"]
+            if len(entries) != 1 or entries[0].file_size > 100_000_000:
+                raise ValueError("Invalid uv executable in archive")
+            exe = zipped.read(entries[0])
+        if hashlib.sha256(exe).hexdigest() != UV_EXE_SHA256:
+            raise ValueError("uv executable digest mismatch")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.parent.resolve() != target.parent or not ordinary_path(target.parent):
+            raise ValueError("Unsafe uv target directory")
+        # Windows rename fails if the destination exists. Preserve unknown files.
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".uv-", suffix=".tmp", delete=False) as f:
+                temporary = Path(f.name)
+                f.write(exe)
+            temporary.rename(target)
+            temporary = None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        if not verified_uv(target):
+            raise ValueError("Installed uv verification failed")
+        print(f"uv {UV_VERSION}: installed verified original executable.", file=log, flush=True)
+        return target
+    except (OSError, ValueError, zipfile.BadZipFile):
+        # Fallback is only before dependency installation begins.
+        print("uv preparation unavailable or unverified; using existing pip installer.", file=log, flush=True)
+        return None
+
+
+def install_dependencies(root: Path, log, *, app_data: Path | None = None) -> None:
+    root = root.resolve()
     python = root / ".venv/Scripts/python.exe"
-    for arguments in (["-m", "pip", "install", "--require-hashes", "-r", str(root / "requirements.lock")],
-                      ["-m", "pip", "install", "--no-deps", str(root)]):
-        subprocess.run([str(python), *arguments], cwd=root, stdout=log, stderr=subprocess.STDOUT,
+    venv = root / ".venv"
+    if (not python.is_file() or not (venv/"pyvenv.cfg").is_file()
+            or not ordinary_path(venv) or venv.resolve() != venv):
+        raise ValueError("Dino's own virtual environment is required")
+    data = (app_data or Path(os.getenv("LOCALAPPDATA", str(Path.home()/"AppData/Local")))/"MyComp Bot").resolve()
+    uv = ensure_uv(data, log)
+    started = time.monotonic()
+    receipt = venv/"mycomp-package-manager.json"
+    # An unsuccessful run must never appear as a fresh successful install.
+    if receipt.exists() or receipt.is_symlink():
+        if not ordinary_path(receipt):
+            raise ValueError("Unsafe install receipt")
+        receipt.unlink()
+    lock = root/"requirements.lock"
+    if uv is not None:
+        cache = data/"uv-cache"
+        if cache.exists() and (not ordinary_path(cache) or cache.resolve() != cache):
+            raise ValueError("Unsafe Dino uv cache path")
+        # Explicit target and isolated settings: never download a new Python or
+        # use unrelated uv environment/configuration to select a target/index.
+        env = {k:v for k,v in os.environ.items() if not k.upper().startswith("UV_")}
+        flags = ["--python", str(python), "--no-config", "--no-python-downloads",
+                 "--cache-dir", str(cache), "--system-certs", "--no-progress"]
+        commands = [
+            [str(uv), "pip", "install", *flags, "--require-hashes", "-r", str(lock)],
+            [str(uv), "pip", "install", *flags, "--no-deps", str(root)],
+            [str(uv), "pip", "check", *[f for f in flags if f != "--no-progress"]],
+        ]
+        backend = "uv"
+    else:
+        env = None
+        commands = [[str(python), "-m", "pip", "install", "--require-hashes", "-r", str(lock)],
+                    [str(python), "-m", "pip", "install", "--no-deps", str(root)]]
+        backend = "pip"
+    print(f"Dependency installer: {backend} (Dino virtual environment only)", file=log, flush=True)
+    for command in commands:
+        subprocess.run(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
                        check=True, timeout=600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    result = {"backend":backend, "uv_version":UV_VERSION if uv else None,
+              "lock_sha256":digest_file(lock), "seconds":round(time.monotonic()-started,2),
+              "completed_utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
+    receipt.write_text(json.dumps(result,sort_keys=True),encoding="utf-8")
+    print(f"Dependency installation completed: {backend} in {result['seconds']}s",file=log,flush=True)
+
 
 
 def apply_files(root: Path, source: Path, log, install=install_dependencies) -> None:
@@ -228,7 +360,10 @@ def install_managed_release(
             check=True, stdout=log, stderr=subprocess.STDOUT, timeout=180,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        install(target, log)
+        if install is install_dependencies:
+            install(target, log, app_data=app_data)
+        else:
+            install(target, log)
         if not (target / ".venv/Scripts/pythonw.exe").is_file():
             raise RuntimeError("Managed app Python launcher was not installed")
         (target / ".mycomp-install-complete").write_text(

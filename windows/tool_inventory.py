@@ -158,6 +158,27 @@ def collect(root: Path, data: Path, expected_pid=None, *, health=None) -> dict:
     if ordinary(audit) and audit.is_file():
         add("Local utility","ohmyrust / workspace audit","Read-only script present","ตรวจขนาดพื้นที่พัฒนาที่เลือก ไม่ลบไฟล์")
         add("Local utility","rustyfiles review filters","Adapted read-only source","กรองชื่อ นามสกุล อายุไฟล์ ไม่ย้าย ไม่ลบ ไม่ใช่โปรแกรม rustyfiles เต็มรูปแบบ")
+    # A receipt is written only after a completed dependency installation.
+    # No uv execution, cache scan, or installation is triggered by inventory.
+    package_state = "Integrated; no completed install receipt"
+    try:
+        venv = root/".venv"
+        if not ordinary(venv):
+            raise ValueError("No ordinary venv")
+        receipt = json.loads(bounded_bytes(venv/"mycomp-package-manager.json",4096))
+        lock_digest = hashlib.sha256(bounded_bytes(root/"requirements.lock",2_000_000)).hexdigest()
+        if receipt.get("lock_sha256") == lock_digest and receipt.get("backend") in {"uv","pip"}:
+            backend = receipt["backend"]
+            version = receipt.get("uv_version") if backend == "uv" else ""
+            if backend=="uv" and (not isinstance(version,str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)):
+                raise ValueError("Invalid uv version receipt")
+            seconds = receipt.get("seconds")
+            if type(seconds) not in (int,float) or not 0<=seconds<=3600:
+                raise ValueError("Invalid timing")
+            package_state = f"Last install: {backend} {version or ''} ({seconds:.2f}s)"
+    except (OSError,ValueError,TypeError,AttributeError):
+        pass
+    add("Local utility","uv / package installer",package_state,"ใช้ uv ต้นฉบับที่ตรวจ hash แล้วติดตั้ง Python packages ของ Dino เท่านั้น; pip สำรองก่อนเริ่มติดตั้ง ไม่ใช่ MCP เพิ่ม")
     add("Not integrated","Zword","Not registered","ยังไม่มีไฟล์โปรแกรมที่ตรวจสอบและนำมาเรียกผ่าน Dino ได้")
     add("Not integrated","Argus","Not registered","ยังไม่มี backend ที่เชื่อมกับ Dino")
     add("Not integrated","ip-derper","Not registered","ไม่ได้ติดตั้งหรือแก้เส้นทางเครือข่าย")

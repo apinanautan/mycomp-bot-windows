@@ -34,6 +34,7 @@ Statuses: verified, configured_not_verified, blocked_permission, blocked_unsuppo
 
 
 ## Current native tools and animation routing
+Dino uses the verified upstream uv CLI as its Python dependency installer where supported. It is not an extra MCP tool. Check Tools / MCP for the completed local install receipt and use the existing installer/updater; do not install arbitrary Python packages into iClone, CC5, Blender or unrelated AI environments. A missing uv backend may use pip before installation begins; an actual uv installation failure must be reported rather than silently retried with pip.
 Use the Windows app's Tools / MCP button (also in its tray menu) to inspect the installed bundle, optional dependency hints and skills. Local inventory is not the client's exposed catalogue. Use diagnostics and a safe actual call to verify the connected server; do not execute capability source merely to list it.
 
 Read the connected server's actual tools/list and diagnostics first. Compare diagnostics.tools and skill_catalog with the tool names exposed by your client. A mismatch is a stale or incomplete client catalog, not a missing local implementation; never pretend the missing tool is directly callable. Compare the skill version and the actual exposed actions; never infer readiness from a README, a previous chat or a different computer. If a new tool is missing from the client catalog, refresh/reconnect the existing connector and verify a safe call. Do not install new plugins or change authentication to force discovery.

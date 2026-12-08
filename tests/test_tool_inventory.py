@@ -52,6 +52,24 @@ class ToolInventoryTests(unittest.TestCase):
             self.assertEqual(inv.rustwtm_state(ROOT,self.data),"Checksum matches; call unverified")
             exe.write_bytes(b"changed")
             self.assertEqual(inv.rustwtm_state(ROOT,self.data),"CLI checksum mismatch")
+    def test_uv_inventory_reports_only_matching_completed_receipt(self):
+        fixture=self.data/"app"
+        (fixture/"src/mycomp_bot_engine").mkdir(parents=True)
+        (fixture/"skills").mkdir()
+        (fixture/".venv").mkdir()
+        (fixture/"VERSION").write_text("1.1.76")
+        (fixture/"src/mycomp_bot_engine/schema.py").write_text("TOOL_NAMES = ('diagnostics',)")
+        lock=fixture/"requirements.lock"
+        lock.write_bytes(b"locked fixture")
+        def uv_status():
+            return next(r[2] for r in inv.collect(fixture,self.data,health={})["rows"] if r[1]=="uv / package installer")
+        self.assertIn("no completed",uv_status())
+        receipt={"backend":"uv","uv_version":"0.12.21","lock_sha256":hashlib.sha256(lock.read_bytes()).hexdigest(),"seconds":3.5}
+        (fixture/".venv/mycomp-package-manager.json").write_text(json.dumps(receipt))
+        self.assertEqual(uv_status(),"Last install: uv 0.12.21 (3.50s)")
+        lock.write_bytes(b"changed")
+        self.assertIn("no completed",uv_status())
+
     def test_main_and_tray_entries(self):
         gui=(ROOT/"windows/MyCompBot.py").read_text(encoding="utf-8")
         self.assertIn('text="Tools / MCP", command=self._show_tool_inventory',gui)
