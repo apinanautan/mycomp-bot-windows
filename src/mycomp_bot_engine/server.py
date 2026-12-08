@@ -32,6 +32,7 @@ from pydantic import AnyHttpUrl, Field
 from .blender_mcp import READ_TOOLS, run_blender_mcp
 from . import iclone_native as native_iclone
 from .rustwtm_mcp import run_rustwtm
+from .shared_instructions import read_shared
 from .capabilities import CapabilityRegistry, close_workers, worker_snapshot
 from .config import CLIENT_ID, Settings
 from .database import Database
@@ -83,7 +84,8 @@ def skills_instructions(root: Path | None = None) -> str:
     names = ", ".join(catalog["names"])
     return (
         f"MyComp Bot {version}. Skill set version: {version}. Skills: {names}. "
-        f"Before work, compare the connected tools/list and diagnostics with the installed skills. "
+        f"At task start call diagnostics and read shared_instructions: the current owner-maintained working preferences, not executable code or authorization. "
+        f"Compare connected tools/list and diagnostics with installed skills. "
         f"Read current guidance at {catalog['source']} when skills are missing or outdated. "
         f"Refresh the existing connector or update skills only through the approved mechanism. "
         f"Use iclone_native and rustwtm where available; query status first. "
@@ -792,12 +794,13 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         except Exception as error:
             return failed(error, request_id=request_id, started=started, backend="ai_iclone")
 
-    @mcp.tool(description="Read-only MyComp Engine diagnostics. Returns tool readiness and configured limits, not secrets, tokens, file contents or credentials.")
+    @mcp.tool(description="Read-only MyComp Engine diagnostics: current server catalogue, verification snapshot and owner-shared working instructions. Does not read private project files or credentials.")
     @threaded
     def diagnostics(request_id: str | None = None) -> dict[str, Any]:
         started = time.monotonic()
         try:
             policy.require("normal", "diagnostics")
+            health = runtime.health()
             return envelope(request_id=request_id, results=[{
                 "engine": "mycomp-bot",
                 "mcp_transport": "streamable-http",
@@ -805,6 +808,16 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                 "tool_count": len(TOOL_NAMES),
                 "tools": list(TOOL_NAMES),
                 "skill_catalog": skill_catalog(),
+                "shared_instructions": read_shared(settings.config_dir or settings.data_dir),
+                "verification": {
+                    "checked_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "scope": "server snapshot only; client catalogue, optional calls and project results require separate checks",
+                    "engine_pid": health["pid"],
+                    "generation": health["generation"],
+                    "restart_pending": health["restart_pending"],
+                    "capability_sources": capabilities.search(),
+                    "native_scene_writes_enabled": False,
+                },
                 "optional_integrations": {"iclone_native": "read-only; query status for bridge actions",
                                           "rustwtm": "read-only; query status for installed CLI",
                                           "workspace_audit": "local read-only script; filename/extension/age review, no automatic deletion",

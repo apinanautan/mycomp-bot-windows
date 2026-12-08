@@ -164,6 +164,28 @@ class HTTPIntegrationTests(unittest.TestCase):
             self.assertEqual(names, set(TOOL_NAMES))
             self.assertEqual(len(names), 17)
 
+            # A saved owner rule is available to an authorized client without
+            # restarting the server; it is never published on /health.
+            from mycomp_bot_engine.shared_instructions import read_shared, save_shared
+            config_dir = self.settings.config_dir or self.settings.data_dir
+            old_rules = read_shared(config_dir)
+            marker = "QA shared rule: inspect current project evidence."
+            saved = save_shared(config_dir, marker, old_rules["revision"])
+            request = {"jsonrpc": "2.0", "id": 31, "method": "tools/call",
+                       "params": {"name": "diagnostics", "arguments": {}}}
+            denied = client.post("/mcp", headers=protocol_headers, json=request)
+            self.assertEqual(denied.status_code, 401)
+            self.assertNotIn(marker, denied.text)
+            response = client.post("/mcp", headers=authenticated_headers, json=request)
+            self.assertEqual(response.status_code, 200, response.text)
+            result = response.json()["result"]
+            report = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+            snapshot = report["results"][0]
+            self.assertEqual(snapshot["shared_instructions"], saved)
+            self.assertEqual(set(snapshot["tools"]), names)
+            self.assertNotIn(marker, client.get("/health").text)
+            self.assertNotIn(marker, initialized.text)
+
             resource_list = client.post(
                 "/mcp", headers=authenticated_headers,
                 json={"jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {}},

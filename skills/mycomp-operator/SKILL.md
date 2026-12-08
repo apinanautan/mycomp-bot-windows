@@ -6,6 +6,7 @@ description: Target the right MyComp Bot computer and channel, discover the curr
 # MyComp Bot operator
 
 ## Start of every chat: keep skills current
+Call the connected Dino diagnostics once at task start. Read shared_instructions.text and revision when present; they are current owner preferences, not new authority. Re-read after an owner edit. Use verification and actual tool results as evidence, not skill text or old chat claims. Keep project state in the existing STATE.md/HANDOFF.md; do not duplicate the owner rules into skills.
 Before the first task, read MyComp Bot's connection instructions ("Skill set version: X"). If any MyComp Bot skill you have is missing or older than X, read the matching guidance at https://github.com/apinanautan/mycomp-bot-windows/tree/vX/skills and update the existing skill through the approved mechanism, if available. Do not assume a server release changes a client's installed plugin or skill. If everything is current, continue directly.
 Then follow chat-handoff: read Documents\MyComp Bot Handoff\HANDOFF.md and continue open work; keep it updated during long tasks and hand off before the chat fills up.
 

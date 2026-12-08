@@ -568,3 +568,11 @@ This preview adds bounded Windows file search, desktop MCP fixes and an optional
 - Recognized older read-only iClone bridges can be upgraded explicitly with -Upgrade, with hash verification, unchanged configuration, guarded replacement and rollback. Actual upgrades refuse to run while iClone is open. New clip metadata includes speed, loop count and start offset where supported. Native scene writes remain disabled; new animation reads and visual motion quality still require live validation in a matching bridge.
 - Zword and Argus remain unintegrated; ip-derper is not installed and network settings are unchanged. GPT/Codex/Antigravity tool catalogues and skills are not automatically changed by the Windows update.
 - Use the normal Update MyComp Bot button. Save work first. Windows x64 tested; optional apps and other environments are not certified.
+
+
+## v1.1.75 Stable - Shared Instructions and verification
+
+- New Instructions button in the main Windows app and tray. Edit one owner-shared plain-text record, save, reload or copy the saved rules. The record uses the existing protected app configuration directory, persists across managed upgrades, and is read by diagnostics with source and revision. A saved edit requires no Dino restart. Bundled defaults remain available without creating a file; unreadable owner content is reported, not silently overwritten.
+- MCP startup guidance and the bundled operator skill tell clients to read the current shared instructions at task start. This is owner preference data, not executable code or an authorization change. The text is shared with clients permitted to call diagnostics; do not enter secrets or private project contents.
+- diagnostics reports the same 17 server tool names, actual engine PID, generation, time of check, restart state and local capability source names. Optional integrations, remote client catalogue exposure and actual task results require their own verification. Project facts and handoff remain in the existing per-project STATE.md/HANDOFF.md, not a second task database.
+- No new MCP tools or remote write route. No automatic changes to GPT, Codex or Antigravity settings or installed skills. Use the normal Update MyComp Bot button after saving active work.

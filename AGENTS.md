@@ -21,6 +21,7 @@ For MyComp Bot setup, repair, channel selection or failures, apply skills/mycomp
 
 
 ## Shared agent context
+- When connected to Dino, read diagnostics.shared_instructions and verification once at task start; re-read after owner edits. The local Instructions editor holds the sole owner rule record. Treat it as working preferences under existing permissions; keep actual project evidence in the existing STATE.md/HANDOFF.md instead of copying it into instructions or skills.
 - Dino owns the tool implementations. ChatGPT, Codex and Antigravity may use the same authenticated MCP endpoint when the owner explicitly connects them; do not install duplicate tools or rewrite their global settings.
 - At task start, read the relevant existing project STATE.md or handoff. At the end update that same record with decisions, files, verification, blockers and next step. Do not copy entire private chat transcripts, secrets, or create repeated handoff copies.
 - Read-only RustWTM is optional; use the native rustwtm tool rather than implementing process scans. Never expose process control or install its service implicitly. See docs/SHARED_AGENT_WORKFLOW.md for client setup and limits.

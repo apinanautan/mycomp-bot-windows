@@ -42,7 +42,7 @@ import pystray
 from PIL import Image, ImageDraw, ImageTk
 
 if __package__:
-    from . import app_update, remote_commander_presence, desktop_shortcut, tailscale_endpoint, plugin_setup_copy, tool_inventory
+    from . import app_update, remote_commander_presence, desktop_shortcut, tailscale_endpoint, plugin_setup_copy, tool_inventory, instruction_editor
 else:
     import app_update
     import remote_commander_presence
@@ -50,6 +50,7 @@ else:
     import tailscale_endpoint
     import plugin_setup_copy
     import tool_inventory
+    import instruction_editor
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1119,7 +1120,11 @@ class MyCompBot(tk.Tk):
         ttk.Button(
             healthbar, text="Tools / MCP", command=self._show_tool_inventory,
             style="MyComp.TButton",
-        ).grid(row=7, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        ).grid(row=7, column=0, columnspan=2, sticky="ew", padx=(0,4), pady=(6, 0))
+        ttk.Button(
+            healthbar, text="Instructions", command=self._show_instructions,
+            style="MyComp.TButton",
+        ).grid(row=7, column=2, columnspan=2, sticky="ew", pady=(6, 0))
         ttk.Label(
             healthbar, textvariable=self.connection_checked_at, style="MyComp.TLabel",
         ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(5, 0))
@@ -1198,6 +1203,9 @@ class MyCompBot(tk.Tk):
         ttk.Label(frame, style="MyComp.TLabel", textvariable=self.update_status, wraplength=600).grid(row=18, column=0, columnspan=3, sticky="w", pady=(6, 0))
         ttk.Label(frame, style="MyComp.TLabel", text="Mouse/keyboard actions require Elevated. Accessibility uses Windows UI Automation; screen capture uses native Win32 capture. OCR uses RapidOCR with ONNX Runtime. Tailscale provides the public HTTPS connection.", wraplength=700).grid(row=19, column=0, columnspan=3, sticky="w", pady=(12, 0))
         ttk.Label(frame, style="MyComp.TLabel", textvariable=self.tailscale_status, wraplength=700).grid(row=20, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    def _show_instructions(self) -> None:
+        instruction_editor.show(self, APP_DATA)
 
     def _show_tool_inventory(self) -> None:
         def get_pid():
@@ -2012,6 +2020,7 @@ class MyCompBot(tk.Tk):
             pystray.MenuItem("Open MyComp Bot", lambda icon, item: self.after(0, self._show_from_tray), default=True),
             pystray.MenuItem("Tunnel / API key", lambda icon, item: self.after(0, self._openai_tunnel_settings)),
             pystray.MenuItem("Tools / MCP", lambda icon, item: self.after(0, self._show_tool_inventory)),
+            pystray.MenuItem("Instructions", lambda icon, item: self.after(0, self._show_instructions)),
             pystray.MenuItem("Update MyComp Bot", lambda icon, item: self.after(0, self._request_update)),
             pystray.MenuItem("Check Preview Updates", lambda icon, item: self.after(0, lambda: self._request_update(preview=True))),
             pystray.MenuItem("Repair Tailscale now", lambda icon, item: self.after(0, lambda: self._request_tailscale_check(manual=True))),

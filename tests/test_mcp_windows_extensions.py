@@ -66,6 +66,18 @@ class WindowsMcpExtensionTests(unittest.TestCase):
         denied = self.call("windows_automation", script="Write-Output ok", dry_run=True)
         self.assertEqual(denied["status"], "failed")
         self.assertEqual(denied["error"]["code"], "PERMISSION_DENIED")
+    def test_shared_rules_are_read_live_without_restarting_server(self):
+        from mycomp_bot_engine.shared_instructions import save_shared
+        first = self.call("diagnostics")["results"][0]
+        record = first["shared_instructions"]
+        changed = save_shared(Path(self.temp.name)/"control", "Read existing STATE.md before editing.", record["revision"])
+        second = self.call("diagnostics")["results"][0]
+        self.assertEqual(second["shared_instructions"], changed)
+        self.assertEqual(first["verification"]["engine_pid"],second["verification"]["engine_pid"])
+        self.assertEqual(first["verification"]["generation"],second["verification"]["generation"])
+        self.assertEqual(second["tools"],first["tools"])
+        self.assertFalse(second["verification"]["native_scene_writes_enabled"])
+
     def test_diagnostics_excludes_secrets(self):
         result = self.call("diagnostics")
         item = result["results"][0]

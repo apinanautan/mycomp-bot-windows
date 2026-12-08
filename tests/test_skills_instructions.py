@@ -15,6 +15,7 @@ class SkillsInstructionsTests(unittest.TestCase):
             self.assertIn(name, text)
         self.assertIn("approved mechanism", text)
         self.assertIn("diagnostics", text)
+        self.assertIn("shared_instructions", text)
         self.assertIn("iclone_native", text)
         self.assertIn("rustwtm", text)
 
