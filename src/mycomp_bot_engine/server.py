@@ -685,7 +685,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         except Exception as error:
             return failed(error, request_id=request_id, started=started, backend="rustwtm")
 
-    @mcp.tool(description="Optional native iClone 8 RLPy tools (preview; writes require explicit local opt-in). No Python scripts, shell, or Ai-iclone.exe. Call status first; available=false means the optional bridge is not loaded. Then scene or list_objects to discover names and session. Read: scene counts, selection, timeline, object transforms, camera lens, light info, material names, motion clips. Write: select, set playhead, activate/clone camera, set lens, aim camera from position_cm at target_cm, add camera switch key, set object local position, light multiplier, motion transition. Use exact object names, seconds and centimeters. Write requires elevated owner permission, allow_write=true, expected_session from a fresh read, and locally enabled bridge; never blindly retry a failed write. No render, save, delete, arbitrary Python or file paths.")
+    @mcp.tool(description="Optional native iClone 8 RLPy read-only tools. Check status first; scene, selection, timeline, list_objects, inspect, camera_info, light_info, materials and motion_info are supported. Stable builds reject all scene-changing actions, including requests with allow_write=true. No Python scripts, shell, or Ai-iclone.exe.")
     @threaded
     def iclone_native(
         action: Literal["status", "scene", "selection", "timeline", "list_objects", "inspect",
@@ -713,8 +713,8 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         mutating = action in native_iclone.WRITE
         try:
             policy.require("elevated" if mutating else "normal", "iclone_native." + action)
-            if mutating and not allow_write:
-                raise PermissionError("iClone modification requires allow_write=true")
+            if mutating:
+                raise PermissionError("Native iClone writes are disabled in this stable release pending live verification")
             arguments = {k: v for k, v in {
                 "kind": kind, "name": name, "new_name": new_name, "seconds": seconds,
                 "focal_length_mm": focal_length_mm, "position_cm": position_cm, "target_cm": target_cm,
@@ -726,7 +726,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                 return envelope(request_id=request_id, results=[{"dry_run": True, "action": action, "arguments": validated}], started=started)
             try:
                 data = native_iclone.request(settings.data_dir / "runtime" / "iclone-native", action,
-                                             arguments, timeout=timeout_seconds, allow_write=allow_write,
+                                             arguments, timeout=timeout_seconds, allow_write=False,
                                              expected_session=expected_session)
             except ConnectionError as error:
                 if action != "status":
@@ -738,6 +738,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                     "setup": "Optional iClone 8 add-on: scripts/Install-iClone-Native-Bridge.ps1. "
                              "Dino's other tools work without iClone."
                 }], started=started)
+            data = {**data, "write_enabled": False}
             if action == "status":
                 data = {**data, "available": True}
             return envelope(request_id=request_id, changed=mutating, results=[data], started=started)

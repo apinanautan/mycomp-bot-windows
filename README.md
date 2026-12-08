@@ -542,3 +542,12 @@ This preview adds bounded Windows file search, desktop MCP fixes and an optional
 - New tray action Check Preview Updates is manual and asks for confirmation. Startup and Update MyComp Bot remain stable-only.
 - Existing users: first install this Preview using Prepare MyComp Bot Preview.bat and the printed launcher path, after saving active work. Existing settings remain unchanged. Do not run two hosts simultaneously.
 - RustWTM is optional Windows x64; other hardware/OS combinations are not certified. Native iClone write actions remain experimental and opt-in. No Argus, automatic cleanup, full client-configuration UI or shared-state dashboard is included.
+
+
+## v1.1.72 Stable - normal in-app update
+
+- Existing supported Windows Dino installations can use the ordinary Update MyComp Bot button. This is the published stable release, not a prerelease; startup stable checks use the same channel. Save current work before restarting Dino.
+- Includes 17 MCP tools, optional verified read-only RustWTM, ohmyrust-derived read-only workspace audit and shared-agent guidance from v1.1.71.
+- Native iClone inspection is read-only in this stable release. All native write requests are blocked at the MCP boundary, and the stable OpenPlugin and installer also prevent write enablement. The retired ai_iclone compatibility endpoint does not launch Ai-iclone.exe.
+- Existing user settings, authentication and connection routes remain unchanged. RustWTM and iClone bridges remain optional; install them only on machines that need them. No global agent settings are changed. Other OSes and untested architectures are not certified.
+- Previous preview installations can use the same normal stable update. The optional Check Preview Updates action is not required.

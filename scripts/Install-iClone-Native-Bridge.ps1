@@ -7,6 +7,7 @@ param(
     [switch]$DiscoverOnly
 )
 $ErrorActionPreference = 'Stop'
+if ($EnableWrites) { throw 'Native iClone writes are disabled in this stable release.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $module = Join-Path $repo 'src\mycomp_bot_engine\iclone_native.py'
 $loader = Join-Path $repo 'windows\iclone_native_openplugin\main.py'

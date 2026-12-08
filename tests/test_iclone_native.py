@@ -204,7 +204,7 @@ class NativeContractTests(unittest.TestCase):
             return build_server(Settings(host="127.0.0.1",port=8645,allowed_roots=(allow,),allow_shell=False,
                 allowed_executables=(),data_dir=data,capability_dir=data/"capabilities",redirect_uris=frozenset(),
                 owner_consent_token=None,auth_mode="none",permission_level=level))
-        for level in ("normal","elevated"):
+        for level in ("normal","elevated","full"):
             srv=make(level)
             try:
                 tools={t.name:t for t in asyncio.run(srv.list_tools())}
@@ -216,8 +216,13 @@ class NativeContractTests(unittest.TestCase):
                     denied=asyncio.run(fn(action="set_time",seconds=2));self.assertEqual(denied["status"],"failed")
                     before=req.call_count
                     write=asyncio.run(fn(action="set_time",seconds=2,allow_write=True,expected_session="a"*32))
-                    self.assertEqual(write["status"],"failed" if level=="normal" else "completed")
-                    self.assertEqual(req.call_count,before+(level=="elevated"))
+                    self.assertEqual(write["status"],"failed")
+                    self.assertFalse(write["changed"])
+                    self.assertEqual(req.call_count,before)
+                    status=asyncio.run(fn(action="status"))
+                    self.assertEqual(status["status"],"completed")
+                    self.assertFalse(status["results"][0]["write_enabled"])
+                    self.assertFalse(req.call_args.kwargs["allow_write"])
                 with patch.object(n,"request",side_effect=n.NativeBridgeError("uncertain")):
                     fail=asyncio.run(fn(action="scene"));self.assertEqual(fail["status"],"failed");self.assertFalse(fail["error"]["retryable"])
             finally:srv._mycomp_resources.close()

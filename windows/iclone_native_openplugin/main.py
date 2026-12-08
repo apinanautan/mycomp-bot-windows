@@ -20,7 +20,7 @@ def initialize_plugin():
     spec = importlib.util.spec_from_file_location("dino_iclone_native", str(folder / "iclone_native.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    info = module.start(root, allow_write=config["allow_write"])
+    info = module.start(root, allow_write=False)
     _bridge, _root = module, root
     print("Dino Native Bridge ready (read/write=%s, PID=%s)" % (info["allow_write"], info["pid"]))
 
