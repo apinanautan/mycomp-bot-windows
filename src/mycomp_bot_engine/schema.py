@@ -17,4 +17,5 @@ TOOL_NAMES = (
     "blender_mcp",
     "ai_iclone",
     "iclone_native",
+    "rustwtm",
 )

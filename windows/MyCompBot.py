@@ -1198,17 +1198,20 @@ class MyCompBot(tk.Tk):
         """Run a quiet release check every time the desktop application starts."""
         self._request_update(automatic=True)
 
-    def _request_update(self, *, automatic: bool = False) -> None:
+    def _request_update(self, *, automatic: bool = False, preview: bool = False) -> None:
         if self.update_busy or getattr(self, "_closing", False):
             return
         self._update_automatic = automatic
+        self._update_preview = bool(preview and not automatic)
         self.update_busy = True
-        self.update_status.set("Checking GitHub for updates...")
+        self.update_status.set("Checking Preview releases..." if self._update_preview else "Checking stable releases...")
         threading.Thread(target=self._check_update_worker, daemon=True, name="mycomp-update-check").start()
 
     def _check_update_worker(self) -> None:
         try:
-            release = app_update.latest_release()
+            preview = self.__dict__.get("_update_preview", False)
+            automatic = self.__dict__.get("_update_automatic", False)
+            release = app_update.latest_preview_release() if preview and not automatic else app_update.latest_release()
             newest = app_update.version_tuple(release["tag"])
             installed = app_update.version_tuple(APP_VERSION)
             if newest == installed and (ROOT / ".git").is_dir():
@@ -1242,6 +1245,10 @@ class MyCompBot(tk.Tk):
                         messagebox.showinfo("MyComp Bot update", f"MyComp Bot {APP_VERSION} is up to date.")
                 elif event in ("available", "migrate"):
                     same_release = event == "migrate"
+                    if value.get("channel") == "preview" and getattr(self, "_update_automatic", False):
+                        self.update_busy = False
+                        self.update_status.set("Preview requires a manual update")
+                        continue
                     if getattr(self, "_update_automatic", False):
                         # A developer checkout is never silently replaced.
                         managed = (
@@ -1271,6 +1278,8 @@ class MyCompBot(tk.Tk):
                                "managed app copy, then close and reopen the app. Your Git "
                                "checkout and local changes will not be overwritten. "
                                "Existing user settings are kept.")
+                    if value.get("channel") == "preview":
+                        prompt += "\n\nThis is a Preview release. Save your current work and finish active jobs before continuing. Stable automatic updates remain unchanged."
                     if messagebox.askyesno("MyComp Bot update", prompt):
                         self.update_status.set(f"Downloading {value['tag']}...")
                         threading.Thread(target=self._prepare_update_worker, args=(value,), daemon=True).start()
@@ -1992,6 +2001,7 @@ class MyCompBot(tk.Tk):
             pystray.MenuItem("Open MyComp Bot", lambda icon, item: self.after(0, self._show_from_tray), default=True),
             pystray.MenuItem("Tunnel / API key", lambda icon, item: self.after(0, self._openai_tunnel_settings)),
             pystray.MenuItem("Update MyComp Bot", lambda icon, item: self.after(0, self._request_update)),
+            pystray.MenuItem("Check Preview Updates", lambda icon, item: self.after(0, lambda: self._request_update(preview=True))),
             pystray.MenuItem("Repair Tailscale now", lambda icon, item: self.after(0, lambda: self._request_tailscale_check(manual=True))),
             pystray.MenuItem("AutoFix Tailscale", lambda icon, item: self.after(0, self._toggle_tailscale_autofix), checked=lambda item: self.tailscale_autofix),
             pystray.MenuItem("Start Remote Desktop Commander now", lambda icon, item: self.after(0, lambda: self._start_remote_commander(manual=True))),

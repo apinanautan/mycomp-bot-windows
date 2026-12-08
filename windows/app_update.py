@@ -46,6 +46,27 @@ def latest_release() -> dict[str, str]:
     return {"tag": tag, "url": f"https://github.com/{REPOSITORY}/archive/refs/tags/{tag}.zip"}
 
 
+def latest_preview_release() -> dict[str, str]:
+    """Explicit opt-in only. Never use from the startup stable update check."""
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "MyComp-Bot-Updater"},
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        entries = json.load(response)
+    candidates = []
+    for item in entries:
+        if not isinstance(item, dict) or item.get("draft") or item.get("prerelease") is not True:
+            continue
+        tag = item.get("tag_name", "")
+        if isinstance(tag, str) and re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+            candidates.append(tag)
+    if not candidates:
+        raise ValueError("No compatible published Preview release is available")
+    tag = max(candidates, key=version_tuple)
+    return {"tag": tag, "url": f"https://github.com/{REPOSITORY}/archive/refs/tags/{tag}.zip", "channel": "preview"}
+
+
 def prepare_update(release: dict[str, str], updates: Path) -> Path:
     tag = release["tag"]
     version_tuple(tag)

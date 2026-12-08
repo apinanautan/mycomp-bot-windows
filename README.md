@@ -532,3 +532,13 @@ This preview adds bounded Windows file search, desktop MCP fixes and an optional
 - Fresh Windows installation: follow the existing requirements and first-install guide above. The preview staging utility requires an existing supported Python 3.11+ installation.
 - iClone 8 is optional. Run Install iClone Native Bridge.bat only on a machine that needs it. The installer discovers the iClone location and defaults to read-only. See [Dino Native iClone](docs/DINO_NATIVE_ICLONE.md).
 - Existing automatic updates continue to select stable releases only. Native writes remain experimental. This is not a universal all-OS or all-hardware compatibility certification.
+
+
+## v1.1.71 Preview - Shared AI and System Management
+
+- Adds optional read-only RustWTM MCP (status, system_overview, list_processes, process_tree, drives) using upstream v0.41.5 CLI. Run Install RustWTM for Dino.bat to prepare only the pinned verified executable; no service or governor is installed. Without this dependency other Dino tools work normally.
+- Includes the ohmyrust-derived read-only workspace audit and MIT attribution. Use scripts/ai-workspace-audit.py with an explicit workspace. No automated file deletion or machine-wide cleanup.
+- Documents the same authenticated Dino MCP for ChatGPT, Codex and Antigravity, with a shared project state convention: see [Shared Agent Workflow](docs/SHARED_AGENT_WORKFLOW.md). Each client must be connected and verified independently. No global AI client config is changed.
+- New tray action Check Preview Updates is manual and asks for confirmation. Startup and Update MyComp Bot remain stable-only.
+- Existing users: first install this Preview using Prepare MyComp Bot Preview.bat and the printed launcher path, after saving active work. Existing settings remain unchanged. Do not run two hosts simultaneously.
+- RustWTM is optional Windows x64; other hardware/OS combinations are not certified. Native iClone write actions remain experimental and opt-in. No Argus, automatic cleanup, full client-configuration UI or shared-state dashboard is included.

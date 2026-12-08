@@ -16,6 +16,24 @@ class AppUpdateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 update.version_tuple(value)
 
+    def test_preview_selection_excludes_stable_drafts_and_invalid_tags(self):
+        import json
+        entries = [
+            {"tag_name": "v9.0.0", "draft": False, "prerelease": False},
+            {"tag_name": "v8.0.0", "draft": True, "prerelease": True},
+            {"tag_name": "v1.1.9", "draft": False, "prerelease": True},
+            {"tag_name": "v1.1.10", "draft": False, "prerelease": True},
+            {"tag_name": "v1.2.3/escape", "draft": False, "prerelease": True},
+        ]
+        with patch.object(update.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(entries).encode())):
+            release = update.latest_preview_release()
+        self.assertEqual(release["tag"], "v1.1.10")
+        self.assertEqual(release["channel"], "preview")
+        self.assertEqual(release["url"], f"https://github.com/{update.REPOSITORY}/archive/refs/tags/v1.1.10.zip")
+        with patch.object(update.urllib.request, "urlopen", return_value=io.BytesIO(b"[]")):
+            with self.assertRaises(ValueError):
+                update.latest_preview_release()
+
     def make_archive(self, root, extra=None, version="1.1.4"):
         archive = root / "release.zip"
         files = {"windows/MyCompBot.py": "app", "windows/app_update.py": "helper",
@@ -354,6 +372,37 @@ class StartupAutoUpdateTests(unittest.TestCase):
             gui.MyCompBot._process_update_events(bot)
         self.assertFalse(bot.update_busy)
         info.assert_not_called()
+
+    def test_automatic_update_never_uses_preview(self):
+        from windows import MyCompBot as gui
+        bot = self._bot()
+        bot._update_automatic = True
+        bot._update_preview = True
+        stable = {"tag": "v99.0.0", "url": "https://example.invalid/release.zip"}
+        with patch.object(gui.app_update, "latest_release", return_value=stable) as normal, \
+             patch.object(gui.app_update, "latest_preview_release") as preview:
+            gui.MyCompBot._check_update_worker(bot)
+        normal.assert_called_once()
+        preview.assert_not_called()
+        bot.update_queue.get_nowait()
+        bot.update_queue.put(("available", {"tag": "v99.0.1", "channel": "preview"}))
+        with patch.object(gui.threading, "Thread") as worker:
+            gui.MyCompBot._process_update_events(bot)
+        worker.assert_not_called()
+        self.assertFalse(bot.update_busy)
+
+    def test_manual_preview_checks_preview_endpoint(self):
+        from windows import MyCompBot as gui
+        bot = self._bot()
+        bot._update_automatic = False
+        bot._update_preview = True
+        release = {"tag": "v99.0.0", "url": "https://example.invalid/release.zip", "channel": "preview"}
+        with patch.object(gui.app_update, "latest_preview_release", return_value=release) as preview, \
+             patch.object(gui.app_update, "latest_release") as normal:
+            gui.MyCompBot._check_update_worker(bot)
+        preview.assert_called_once()
+        normal.assert_not_called()
+        self.assertEqual(bot.update_queue.get_nowait(), ("available", release))
 
     def test_automatic_managed_release_downloads_without_prompt(self):
         from windows import MyCompBot as gui
