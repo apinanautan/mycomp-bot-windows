@@ -81,6 +81,11 @@ class UvInstallerTests(unittest.TestCase):
             self.assertIsNone(update.ensure_uv(self.data,self.log))
             self.assertEqual(path.read_bytes(),b"unknown local change")
             network.assert_called_once()
+    def test_lock_hash_continuations_are_uv_compatible(self):
+        import re
+        lock=(Path(__file__).resolve().parents[1]/"requirements.lock").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"--hash=sha256:[0-9a-f]{64}\\(?=\n)",lock))
+
     def test_invalid_download_is_not_executed_or_installed(self):
         with patch.object(update.platform,"machine",return_value="AMD64"),patch.object(update,"verified_uv",return_value=False),patch.object(update.urllib.request,"urlopen",return_value=io.BytesIO(b"invalid")):
             self.assertIsNone(update.ensure_uv(self.data,self.log))

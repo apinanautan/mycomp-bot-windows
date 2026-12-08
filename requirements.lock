@@ -638,11 +638,11 @@ uvicorn==0.34.0 \
     #   mycomp-bot-engine (pyproject.toml)
 
 comtypes==1.4.16 ; sys_platform == "win32" \
-    --hash=sha256:cd66d1add01265cface4df51ba1e31cd1657e04463c281c802e737e79e1ba93c\
+    --hash=sha256:cd66d1add01265cface4df51ba1e31cd1657e04463c281c802e737e79e1ba93c \
     --hash=sha256:e18d85179ff12955524c5a8c3bc09cb3c0d890f1da4d7123d14244c7b78f84c8
 
 pywinauto==0.6.9 ; sys_platform == "win32" \
-    --hash=sha256:5924b3072864a1d730c5546bbeb17cf4063ba518b618dbc5e43c18276c7c9356\
+    --hash=sha256:5924b3072864a1d730c5546bbeb17cf4063ba518b618dbc5e43c18276c7c9356 \
     --hash=sha256:94d710bfa796df245250f952ffa65d97233d9807bcd42e052b71b81af469b6de
 
 # Windows OCR dependencies
