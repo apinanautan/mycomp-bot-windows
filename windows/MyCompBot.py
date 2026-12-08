@@ -1927,10 +1927,11 @@ class MyCompBot(tk.Tk):
         if action == "capture_display": return self.capture.capture(**capture_options)
         if action == "capture_region": return self.capture.capture(dict(payload.get("region") or {}), **capture_options)
         if action == "capture_window":
-            selector = dict(payload.get("app") or {})
-            for name in ("handle", "pid", "process_id", "name", "name_contains", "app_name"):
-                if name in payload and name not in selector:
-                    selector[name] = payload[name]
+            selector = {}
+            for source in (payload, payload.get("app") or {}, payload.get("window") or {}):
+                for name in ("handle", "pid", "process_id", "name", "name_contains", "app_name"):
+                    if source.get(name) is not None:
+                        selector[name] = source[name]
             if not selector:
                 raise ValueError("capture_window requires a window selector")
             response = self.automation.execute({"action": "list_windows", **selector, "max_items": 1})
@@ -1948,8 +1949,9 @@ class MyCompBot(tk.Tk):
                 selector = dict(payload.get("window") or {})
                 response = self.automation.execute({"action": "list_windows", **selector, "max_items": 1})
                 found = response.get("windows") or []
-                if found:
-                    ocr_region = found[0]["bounds"]
+                if not found:
+                    raise ValueError("no matching window found for OCR")
+                ocr_region = found[0]["bounds"]
             capture = self.capture.capture(ocr_region, format="png")
             from rapidocr_onnxruntime import RapidOCR
             engine = getattr(self, "_ocr_engine", None)

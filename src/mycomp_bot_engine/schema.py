@@ -16,4 +16,5 @@ TOOL_NAMES = (
     "windows_automation",
     "blender_mcp",
     "ai_iclone",
+    "iclone_native",
 )

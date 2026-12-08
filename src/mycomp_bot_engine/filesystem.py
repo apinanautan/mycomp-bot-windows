@@ -348,32 +348,103 @@ class Filesystem:
         raise ValueError("unsupported filesystem operation")
 
     def _search_nt(self, path: str, needle: str, *, detailed: bool, include: list[str], exclude: list[str], max_results: int) -> dict[str, Any]:
-        # ponytail: Windows-compatible search using pathlib instead of dir_fd.
-        if not needle: raise ValueError("query must not be empty")
+        """Walk Windows directories once, pruning explicitly excluded subtrees."""
+        if not needle:
+            raise ValueError("query must not be empty")
         base = self.resolve(path, must_exist=True, unrestricted=False)
         matches: list[Any] = []
         inspected = 0
         directories = 0
         truncated = False
-        for item in base.rglob("*"):
-            if inspected >= self.max_search_files or len(matches) >= max_results:
-                truncated = True; break
-            if self._is_protected(item): continue
-            relative = item.relative_to(base)
-            if item.is_dir():
-                directories += 1
-                if directories > self.max_search_directories: truncated = True; break
-                continue
-            if item.is_file():
-                inspected += 1
-                if item.stat().st_size > self.max_read_bytes or not self._matches(relative, include, exclude): continue
-                try: text = item.read_text(encoding="utf-8", errors="ignore")
-                except OSError: continue
-                if detailed:
-                    for line_number, line in enumerate(text.splitlines(), 1):
-                        if needle in line:
-                            matches.append({"path": str(item), "relative_path": relative.as_posix(), "line": line_number, "text": line[:500]})
-                            if len(matches) >= max_results: truncated = True; break
-                elif needle in text:
-                    matches.append(str(item))
+
+        def excluded_directory(relative: Path) -> bool:
+            text = relative.as_posix()
+            for pattern in exclude:
+                if fnmatch.fnmatchcase(text, pattern.rstrip("/")):
+                    return True
+                # A trailing /* or /** explicitly excludes every descendant.
+                if pattern.endswith(("/*", "/**")) and fnmatch.fnmatchcase(text, pattern.rsplit("/", 1)[0]):
+                    return True
+            return False
+
+        def checked_path(item: Path) -> Path | None:
+            try:
+                resolved = item.resolve(strict=True)
+            except (OSError, RuntimeError):
+                return None
+            # Never traverse a junction/symlink alias, even if a cached directory
+            # entry was replaced before this check. Keep the existing root and
+            # control-plane protections. This is not a race-proof OS sandbox.
+            if resolved != item or (resolved != base and base not in resolved.parents):
+                return None
+            if self._is_protected(resolved):
+                return None
+            return resolved
+
+        def visit(directory: Path, depth: int) -> bool:
+            nonlocal inspected, directories, truncated
+            if checked_path(directory) is None:
+                return True
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if inspected >= self.max_search_files or len(matches) >= max_results:
+                            truncated = True
+                            return False
+                        item = directory / entry.name
+                        relative = item.relative_to(base)
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        # NTFS junctions, mount points, symlinks and other
+                        # reparse points must never become an implicit new root.
+                        if stat.S_ISLNK(info.st_mode) or (
+                            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                        ):
+                            continue
+                        if stat.S_ISDIR(info.st_mode):
+                            if excluded_directory(relative) or checked_path(item) is None:
+                                continue
+                            if depth >= self.max_search_depth:
+                                truncated = True
+                                continue
+                            if directories >= self.max_search_directories:
+                                truncated = True
+                                return False
+                            directories += 1
+                            if not visit(item, depth + 1):
+                                return False
+                        elif stat.S_ISREG(info.st_mode):
+                            # Apply cheap filename/size filters before any file
+                            # resolution or content read; preserve the visit cap.
+                            inspected += 1
+                            if info.st_size > self.max_read_bytes or not self._matches(relative, include, exclude):
+                                continue
+                            resolved = checked_path(item)
+                            if resolved is None:
+                                continue
+                            try:
+                                with resolved.open("rb") as handle:
+                                    data = handle.read(self.max_read_bytes + 1)
+                            except OSError:
+                                continue
+                            if len(data) > self.max_read_bytes:
+                                continue
+                            text = data.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
+                            if detailed:
+                                for line_number, line in enumerate(text.splitlines(), 1):
+                                    if needle in line:
+                                        matches.append({"path": str(item), "relative_path": relative.as_posix(), "line": line_number, "text": line[:500]})
+                                        if len(matches) >= max_results:
+                                            truncated = True
+                                            return False
+                            elif needle in text:
+                                matches.append(str(item))
+            except OSError:
+                # A directory can disappear or become inaccessible mid-search.
+                return True
+            return True
+
+        visit(base, 0)
         return {"matches": matches, "truncated": truncated, "inspected_files": inspected, "inspected_directories": directories}

@@ -29,8 +29,8 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl, Field
 
-from .ai_iclone import READ_COMMANDS as AI_ICLONE_READ, build_args as ai_iclone_args, run_ai_iclone
 from .blender_mcp import READ_TOOLS, run_blender_mcp
+from . import iclone_native as native_iclone
 from .capabilities import CapabilityRegistry, close_workers, worker_snapshot
 from .config import CLIENT_ID, Settings
 from .database import Database
@@ -268,6 +268,70 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
             raise RuntimeError(str(detail))
         return response.get("result", {})
 
+    def input_parameters(kind: str, action: str, fields: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Build a single explicit input action, never a nested command or script."""
+        from pydantic import TypeAdapter
+        options = dict(fields)
+        timeout = TypeAdapter(float).validate_python(options.pop("timeout_seconds", 30), strict=True)
+        if not 0.1 <= timeout <= 600:
+            raise ValueError("timeout_seconds must be between 0.1 and 600")
+        payload: dict[str, Any] = {"timeout_seconds": timeout}
+        display = options.pop("display_id", None)
+        if display is not None:
+            payload["display_id"] = TypeAdapter(str).validate_python(display, strict=True)
+        if kind == "keyboard":
+            action = TypeAdapter(KeyboardAction).validate_python(action)
+            allowed = {"text", "key", "key_code", "modifiers", "restore_clipboard"}
+            if set(options) - allowed:
+                raise ValueError("unsupported keyboard parameter")
+            if action in {"type_text", "paste_text"}:
+                payload["text"] = TypeAdapter(str).validate_python(options.get("text"), strict=True)
+                if action == "paste_text":
+                    payload["restore_clipboard"] = TypeAdapter(bool).validate_python(options.get("restore_clipboard", True), strict=True)
+            else:
+                key = options.get("key")
+                code = options.get("key_code")
+                if key is None and code is None:
+                    raise ValueError(f"{action} requires key or key_code")
+                payload["key"] = TypeAdapter(str).validate_python(key, strict=True) if key is not None else "recorded"
+                payload["modifiers"] = TypeAdapter(list[str]).validate_python(options.get("modifiers") or [], strict=True)
+                if code is not None:
+                    payload["key_code"] = TypeAdapter(int).validate_python(code, strict=True)
+            return action, payload
+        if kind != "mouse":
+            raise ValueError("unsupported input kind")
+        action = TypeAdapter(MouseAction).validate_python(action)
+        allowed = {"x", "y", "from_point", "to_point", "vertical", "horizontal", "duration_seconds"}
+        if set(options) - allowed:
+            raise ValueError("unsupported mouse parameter")
+        def coordinate(value: Any) -> float:
+            import math
+            number = TypeAdapter(float).validate_python(value, strict=True)
+            if not math.isfinite(number):
+                raise ValueError("coordinates must be finite")
+            return number
+        mapped = {"move": "mouse_move", "click": "click", "double_click": "double_click", "right_click": "right_click", "drag": "drag", "scroll": "scroll"}[action]
+        if action in {"move", "click", "double_click", "right_click"}:
+            payload.update(x=coordinate(options.get("x")), y=coordinate(options.get("y")))
+        elif action == "drag":
+            for key, target in (("from_point", "from"), ("to_point", "to")):
+                point = options.get(key)
+                if not isinstance(point, dict) or set(point) != {"x", "y"}:
+                    raise ValueError("drag requires from_point and to_point with x and y")
+                payload[target] = {axis: coordinate(point[axis]) for axis in ("x", "y")}
+            duration = coordinate(options.get("duration_seconds", 0.4))
+            if not 0 <= duration <= 60:
+                raise ValueError("duration_seconds must be between 0 and 60")
+            payload["duration_seconds"] = duration
+        else:
+            for axis in ("vertical", "horizontal"):
+                payload[axis] = TypeAdapter(int).validate_python(options.get(axis, 0), strict=True)
+        return mapped, payload
+
+    def ensure_action_succeeded(value: Any, backend: str) -> None:
+        if isinstance(value, dict) and value.get("ok") is False:
+            raise RuntimeError(f"{backend} action failed: " + str(value.get("error", "backend reported failure")))
+
     def store_observation(value: Any, *, mode: str) -> tuple[dict[str, Any], list[str]]:
         prune_observations()
         observation_id = "obs_" + uuid.uuid4().hex
@@ -383,7 +447,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         except Exception as error:
             return failed(error, request_id=request_id, started=started, backend="batch_read")
 
-    @mcp.tool(description="Execute 1 to 12 explicit Shell, filesystem, accessibility, dom_cdp or vision steps in one MCP call. Each step independently checks the same permission policy, allowed paths and executable restrictions as the individual tools. Runs sequentially to preserve order and returns per-step results; no arbitrary nested tool calls. Prefer this over several separate calls: every avoided round trip is dead time. Every step is a flat object with a 'kind' key. Examples: "
+    @mcp.tool(description="Execute 1 to 12 explicit Shell, filesystem, accessibility, dom_cdp, keyboard, mouse or vision steps in one MCP call. Each step independently checks the same permission policy, allowed paths and executable restrictions as the individual tools. Runs sequentially to preserve order and returns per-step results; no arbitrary nested tool calls. Prefer this over several separate calls: every avoided round trip is dead time. Every step is a flat object with a 'kind' key. Examples: "
                         '{"kind":"shell","executable":"C:\\\\Windows\\\\System32\\\\cmd.exe","arguments":["/c","ver"]}; '
                         '{"kind":"filesystem","operation":"list","path":"C:\\\\Users"} (operations: list, read, read_many, stat, stat_many, search, search_text, write, patch, patch_many); '
                         '{"kind":"accessibility","action":"list_windows"}; {"kind":"dom_cdp","action":"status"}; {"kind":"vision","action":"screenshot"}.')
@@ -400,11 +464,14 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
             if not isinstance(stop_on_error, bool):
                 raise ValueError("stop_on_error must be a boolean")
             results: list[dict[str, Any]] = []
+            resource_uris: list[str] = []
             changed = False
             for index, step in enumerate(steps):
                 step_started = time.monotonic()
                 kind = step.get("kind") if isinstance(step, dict) else None
                 try:
+                    if not isinstance(step, dict) or "steps" in step:
+                        raise ValueError("each batch step must be one action; nested steps are not allowed")
                     if kind == "shell":
                         if step.get("operation", "run") != "run":
                             raise ValueError("batch shell steps support operation=run only")
@@ -489,7 +556,10 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                         read_only = {"status", "list_windows", "observe", "observe_summary", "observe_changes", "inspect_elements", "find_element", "wait_until"}
                         policy.require("normal" if step_action in read_only else "elevated", "batch_execute.accessibility." + step_action)
                         payload = {key: value for key, value in step.items() if key not in {"kind", "action", "execution", "privilege"}}
-                        payload.setdefault("allow_ocr_fallback", False)
+                        payload["allow_ocr_fallback"] = False
+                        payload["allow_coordinate_fallback"] = False
+                        if "x" in payload or "y" in payload:
+                            raise ValueError("coordinate input belongs in a mouse step")
                         payload["timeout_seconds"] = float(step.get("timeout_seconds", 30))
                         changed = changed or step_action not in read_only
                         value = ui_result(step_action, payload, backend="accessibility")
@@ -510,6 +580,21 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                         payload["timeout_seconds"] = float(step.get("timeout_seconds", 60))
                         changed = changed or step_action not in read_only
                         value = internal_capability("browser_cdp", {**payload, "action": step_action})
+                        ensure_action_succeeded(value, "dom_cdp")
+                        results.append({
+                            "index": index, "kind": kind, "action": step_action, "ok": True,
+                            "result": value,
+                            "duration_ms": int((time.monotonic() - step_started) * 1000),
+                        })
+                    elif kind in {"keyboard", "mouse"}:
+                        step_action = str(step.get("action", ""))
+                        policy.require("elevated", "batch_execute." + kind)
+                        payload = {key: value for key, value in step.items() if key not in {"kind", "action"}}
+                        mapped, payload = input_parameters(kind, step_action, payload)
+                        # An input action may have changed the desktop before failing.
+                        changed = True
+                        value = ui_result(mapped, payload, backend=kind)
+                        ensure_action_succeeded(value, kind)
                         results.append({
                             "index": index, "kind": kind, "action": step_action, "ok": True,
                             "result": value,
@@ -524,13 +609,20 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                         payload["timeout_seconds"] = float(step.get("timeout_seconds", 30))
                         payload.setdefault("format", "jpeg")
                         value = ui_result(step_action, payload, backend="vision")
+                        ensure_action_succeeded(value, "vision")
+                        observation, uris = store_observation(value, mode=step_action)
+                        resource_uris.extend(uris)
+                        if isinstance(value, dict):
+                            value = {**value, **{key: val for key, val in observation.items() if key != "observation"}}
+                        else:
+                            value = observation
                         results.append({
                             "index": index, "kind": kind, "action": step_action, "ok": True,
                             "result": value,
                             "duration_ms": int((time.monotonic() - step_started) * 1000),
                         })
                     else:
-                        raise ValueError('each step needs "kind": shell, filesystem, accessibility, dom_cdp or vision, '
+                        raise ValueError('each step needs "kind": shell, filesystem, accessibility, dom_cdp, keyboard, mouse or vision, '
                                          'e.g. {"kind":"filesystem","operation":"list","path":"."}')
                 except Exception as error:
                     results.append({
@@ -543,7 +635,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
             succeeded = sum(1 for item in results if item["ok"])
             status = "completed" if succeeded == len(steps) else "partial" if succeeded else "failed"
             return envelope(
-                request_id=request_id, status=status, changed=changed, results=results,
+                request_id=request_id, status=status, changed=changed, results=results, resource_uris=resource_uris,
                 warnings=[f"{len(results) - succeeded} step(s) failed"] if succeeded != len(steps) else [],
                 started=started,
             )
@@ -574,7 +666,70 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         except Exception as error:
             return failed(error, request_id=request_id, started=started, backend="blender_mcp")
 
-    @mcp.tool(description="Run Ai-iclone.exe, the iClone 8 story-video pipeline (one fixed command per call, no shell). Start with command=manual, then command=do repeatedly: exit 0 OK=do again, 3 AI WORK=follow the card then do, 2 STOP=tell the user in Thai and wait, 1 FAIL=fix and retry once. approve needs user_said = the user's exact words; range needs time_range like 7:14-9:00. Read commands need normal permission, the rest elevated.")
+    @mcp.tool(description="Optional native iClone 8 RLPy tools (preview; writes require explicit local opt-in). No Python scripts, shell, or Ai-iclone.exe. Call status first; available=false means the optional bridge is not loaded. Then scene or list_objects to discover names and session. Read: scene counts, selection, timeline, object transforms, camera lens, light info, material names, motion clips. Write: select, set playhead, activate/clone camera, set lens, aim camera from position_cm at target_cm, add camera switch key, set object local position, light multiplier, motion transition. Use exact object names, seconds and centimeters. Write requires elevated owner permission, allow_write=true, expected_session from a fresh read, and locally enabled bridge; never blindly retry a failed write. No render, save, delete, arbitrary Python or file paths.")
+    @threaded
+    def iclone_native(
+        action: Literal["status", "scene", "selection", "timeline", "list_objects", "inspect",
+                        "camera_info", "light_info", "materials", "motion_info", "select_object",
+                        "set_time", "activate_camera", "clone_camera", "camera_set_lens", "camera_aim",
+                        "camera_switch_key", "object_set_position", "light_set_multiplier", "motion_set_transition"],
+        kind: Literal["avatar", "prop", "camera", "light"] | None = None,
+        name: Annotated[str, Field(description="Exact existing iClone object name")] | None = None,
+        new_name: str | None = None,
+        seconds: Annotated[float, Field(ge=0, le=86400, description="Time on iClone timeline, in seconds")] | None = None,
+        focal_length_mm: Annotated[float, Field(ge=2.5, le=3500)] | None = None,
+        position_cm: Annotated[list[float], Field(min_length=3, max_length=3)] | None = None,
+        target_cm: Annotated[list[float], Field(min_length=3, max_length=3)] | None = None,
+        multiplier: Annotated[float, Field(ge=0, le=100)] | None = None,
+        component: Literal["body", "face", "viseme"] | None = None,
+        clip_index: Annotated[int, Field(ge=0)] | None = None,
+        transition_seconds: Annotated[float, Field(ge=0, le=60)] | None = None,
+        limit: Annotated[int, Field(ge=1, le=200)] | None = None,
+        offset: Annotated[int, Field(ge=0, le=1000000)] | None = None,
+        allow_write: bool = False, expected_session: str | None = None,
+        timeout_seconds: Annotated[float, Field(ge=0.5, le=60)] = 15,
+        dry_run: bool = False, request_id: str | None = None,
+    ) -> dict[str, Any]:
+        started = time.monotonic()
+        mutating = action in native_iclone.WRITE
+        try:
+            policy.require("elevated" if mutating else "normal", "iclone_native." + action)
+            if mutating and not allow_write:
+                raise PermissionError("iClone modification requires allow_write=true")
+            arguments = {k: v for k, v in {
+                "kind": kind, "name": name, "new_name": new_name, "seconds": seconds,
+                "focal_length_mm": focal_length_mm, "position_cm": position_cm, "target_cm": target_cm,
+                "multiplier": multiplier, "component": component, "clip_index": clip_index,
+                "transition_seconds": transition_seconds, "limit": limit, "offset": offset,
+            }.items() if v is not None}
+            validated = native_iclone.validate(action, arguments)
+            if dry_run:
+                return envelope(request_id=request_id, results=[{"dry_run": True, "action": action, "arguments": validated}], started=started)
+            try:
+                data = native_iclone.request(settings.data_dir / "runtime" / "iclone-native", action,
+                                             arguments, timeout=timeout_seconds, allow_write=allow_write,
+                                             expected_session=expected_session)
+            except ConnectionError as error:
+                if action != "status":
+                    raise
+                # Optional application: other computers may not have iClone at all.
+                return envelope(request_id=request_id, results=[{
+                    "available": False, "write_enabled": False,
+                    "reason": str(error),
+                    "setup": "Optional iClone 8 add-on: scripts/Install-iClone-Native-Bridge.ps1. "
+                             "Dino's other tools work without iClone."
+                }], started=started)
+            if action == "status":
+                data = {**data, "available": True}
+            return envelope(request_id=request_id, changed=mutating, results=[data], started=started)
+        except native_iclone.NativeBridgeError as error:
+            return envelope(request_id=request_id, status="failed", changed=mutating,
+                            error={"code": "EXECUTION_FAILED", "message": str(error), "retryable": False,
+                                   "backend": "iclone_native", "suggested_tool": None}, started=started)
+        except Exception as error:
+            return failed(error, request_id=request_id, started=started, backend="iclone_native")
+
+    @mcp.tool(description="Legacy Ai-iclone CLI is retired. Use iclone_native for direct RLPy operations. This compatibility endpoint does not launch an executable.")
     @threaded
     def ai_iclone(
         command: Literal["manual", "status", "steps", "rules", "version", "do", "use", "new-story",
@@ -587,15 +742,10 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         started = time.monotonic()
         try:
             policy.require("normal", "ai_iclone")
-            if command not in AI_ICLONE_READ and not (command == "do" and dry):
-                policy.require("elevated", "ai_iclone " + command)
-            args = ai_iclone_args(command, story=story, part=part, step=step, time_range=time_range,
-                                  user_said=user_said, dry=dry, retry=retry)
-            data = run_ai_iclone(args, timeout=timeout_seconds)
-            changed = command not in AI_ICLONE_READ and not (command == "do" and dry)
-            return envelope(request_id=request_id, results=[data],
-                            status="failed" if data.get("isError") else "completed",
-                            changed=changed, started=started)
+            return envelope(request_id=request_id, status="failed", results=[{
+                "retired": True, "replacement": "iclone_native",
+                "message": "Ai-iclone.exe is retired; use the typed native iClone tool."
+            }], started=started)
         except Exception as error:
             return failed(error, request_id=request_id, started=started, backend="ai_iclone")
 
@@ -782,11 +932,15 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         started = time.monotonic()
         try:
             read_only = {"status", "list_tabs", "query", "wait", "screenshot"}
-            requested_actions = [item.get("action") for item in (steps or ([{"action": action}] if action else [])) if isinstance(item, dict)]
-            policy.require("normal" if requested_actions and all(item in read_only for item in requested_actions) else "elevated", "dom_cdp")
-            sequence = steps or ([{"action": action, **(parameters or {})}] if action else [])
+            if parameters and ({"action", "steps"} & parameters.keys()):
+                raise ValueError("parameters cannot redefine action or contain nested steps")
+            sequence = steps or ([{**(parameters or {}), "action": action}] if action else [])
             if not sequence or len(sequence) > 100:
                 raise ValueError("provide action or between 1 and 100 DOM/CDP steps")
+            if any(not isinstance(item, dict) or item.get("action") not in DomAction.__args__ or "steps" in item for item in sequence):
+                raise ValueError("each DOM/CDP step requires one supported action")
+            requested_actions = [item["action"] for item in sequence]
+            policy.require("normal" if all(item in read_only for item in requested_actions) else "elevated", "dom_cdp")
             if dry_run:
                 return envelope(request_id=request_id, results=[{"dry_run": True, "steps": sequence}], started=started)
             results: list[Any] = []
@@ -800,6 +954,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                 if display_id and "display_id" not in payload:
                     payload["display_id"] = display_id
                 value = internal_capability("browser_cdp", payload)
+                ensure_action_succeeded(value, "dom_cdp")
                 results.append({"action": payload["action"], "result": value})
             else:
                 # One capability round trip: the browser keeps a warm DevTools
@@ -817,9 +972,17 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                 payload = {"action": "batch", "steps": batch, "timeout_seconds": timeout_seconds,
                            "stop_on_error": True}
                 value = internal_capability("browser_cdp", payload)
-                results.append({"action": "batch", "result": value})
-                results = list(value.get("results") or results)
-            changed = any(item.get("action") not in {"status", "list_tabs", "query", "screenshot"} for item in results)
+                completed = value.get("results", []) if isinstance(value, dict) else []
+                if not isinstance(completed, list) or not completed:
+                    raise RuntimeError("DOM/CDP batch returned no step results")
+                results = completed
+                failures = sum(1 for item in results if not item.get("ok", False))
+                status = "completed" if not failures and len(results) == len(sequence) else "partial" if any(item.get("ok", False) for item in results) else "failed"
+                changed = any(item.get("action") not in read_only for item in results)
+                return envelope(request_id=request_id, status=status, changed=changed, results=results,
+                                warnings=[f"{failures} DOM/CDP step(s) failed; {len(sequence)-len(results)} not executed"] if status != "completed" else [],
+                                started=started)
+            changed = any(item.get("action") not in read_only for item in results)
             return envelope(request_id=request_id, changed=changed, results=results, started=started)
         except Exception as error:
             return failed(error, request_id=request_id, started=started, backend="dom_cdp")
@@ -890,10 +1053,16 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         started = time.monotonic()
         try:
             read_only = {"status", "list_windows", "observe", "observe_summary", "observe_changes", "inspect_elements", "find_element", "wait_until"}
-            sequence = steps or ([{"action": action, **(parameters or {})}] if action else [])
+            if parameters and ({"action", "steps"} & parameters.keys()):
+                raise ValueError("parameters cannot redefine action or contain nested steps")
+            sequence = steps or ([{**(parameters or {}), "action": action}] if action else [])
             if not sequence or len(sequence) > 40:
                 raise ValueError("provide action or between 1 and 40 accessibility steps")
-            requested = [str(item.get("action")) for item in sequence if isinstance(item, dict)]
+            if any(not isinstance(item, dict) or item.get("action") not in AccessibilityAction.__args__
+                   or "steps" in item or "x" in item or "y" in item for item in sequence):
+                raise ValueError("each accessibility step requires one supported non-coordinate action")
+            sequence = [{**item, "allow_ocr_fallback": False, "allow_coordinate_fallback": False} for item in sequence]
+            requested = [item["action"] for item in sequence]
             policy.require("normal" if all(item in read_only for item in requested) else "elevated", "accessibility")
             if not steps:
                 payload = {**(parameters or {}), "timeout_seconds": timeout_seconds, "allow_ocr_fallback": False, "allow_coordinate_fallback": False}
@@ -937,24 +1106,14 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         started = time.monotonic()
         try:
             policy.require("elevated", "keyboard")
-            payload: dict[str, Any] = {"timeout_seconds": timeout_seconds}
-            if display_id:
-                payload["display_id"] = display_id
-            if action in {"type_text", "paste_text"}:
-                if text is None:
-                    raise ValueError(f"{action} requires text")
-                payload["text"] = text
-                if action == "paste_text":
-                    payload["restore_clipboard"] = restore_clipboard
-            else:
-                if key is None and key_code is None:
-                    raise ValueError(f"{action} requires key or key_code")
-                payload.update({"key": key or "recorded", "modifiers": modifiers or []})
-                if key_code is not None:
-                    payload["key_code"] = key_code
+            mapped, payload = input_parameters("keyboard", action, {
+                "text": text, "key": key, "key_code": key_code, "modifiers": modifiers,
+                "restore_clipboard": restore_clipboard, "display_id": display_id, "timeout_seconds": timeout_seconds,
+            })
             if dry_run:
                 return envelope(request_id=request_id, results=[{"dry_run": True, "action": action, "parameters": payload}], started=started)
-            value = ui_result(action, payload, backend="keyboard")
+            value = ui_result(mapped, payload, backend="keyboard")
+            ensure_action_succeeded(value, "keyboard")
             return envelope(request_id=request_id, changed=True, results=[{"action": action, "result": value}], started=started)
         except Exception as error:
             return failed(error, request_id=request_id, started=started, backend="keyboard")
@@ -971,23 +1130,15 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
         started = time.monotonic()
         try:
             policy.require("elevated", "mouse")
-            mapped = {"move": "mouse_move", "click": "click", "double_click": "double_click", "right_click": "right_click", "drag": "drag", "scroll": "scroll"}[action]
-            payload: dict[str, Any] = {"timeout_seconds": timeout_seconds}
-            if display_id:
-                payload["display_id"] = display_id
-            if action in {"move", "click", "double_click", "right_click"}:
-                if x is None or y is None:
-                    raise ValueError(f"mouse {action} requires x and y")
-                payload.update({"x": x, "y": y})
-            elif action == "drag":
-                if not from_point or not to_point:
-                    raise ValueError("mouse drag requires from_point and to_point")
-                payload.update({"from": from_point, "to": to_point, "duration_seconds": duration_seconds})
-            else:
-                payload.update({"vertical": vertical, "horizontal": horizontal})
+            mapped, payload = input_parameters("mouse", action, {
+                "x": x, "y": y, "from_point": from_point, "to_point": to_point,
+                "vertical": vertical, "horizontal": horizontal, "duration_seconds": duration_seconds,
+                "display_id": display_id, "timeout_seconds": timeout_seconds,
+            })
             if dry_run:
                 return envelope(request_id=request_id, results=[{"dry_run": True, "action": action, "parameters": payload}], started=started)
             value = ui_result(mapped, payload, backend="mouse")
+            ensure_action_succeeded(value, "mouse")
             return envelope(request_id=request_id, changed=True, results=[{"action": action, "result": value}], started=started)
         except Exception as error:
             return failed(error, request_id=request_id, started=started, backend="mouse")
@@ -1009,7 +1160,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                 # JPEG plus an optional downscale keeps returned screenshots small.
                 payload.update(format=format, quality=max(10, min(int(quality), 95)), scale=max(0.1, min(float(scale), 2.0)))
             if window:
-                payload["window"] = window
+                payload["window"] = {key: value for key, value in window.items() if key in {"handle", "pid", "process_id", "name", "name_contains", "app_name"}}
             if display_id:
                 payload["display_id"] = display_id
             if region:
@@ -1017,8 +1168,10 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
             if app:
                 payload.update({key: value for key, value in app.items() if key in {"bundle_id", "pid", "process_id", "app_name", "handle", "name", "name_contains"}})
             if action == "capture_window":
+                payload.update(payload.get("window", {}))
                 payload["window_index"] = window_index
             value = ui_result(action, payload, backend="vision")
+            ensure_action_succeeded(value, "vision")
             if action == "ocr" and isinstance(value, dict):
                 items = list(value.get("items", []))
                 if text is not None:

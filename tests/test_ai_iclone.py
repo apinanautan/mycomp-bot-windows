@@ -49,25 +49,16 @@ class AiIcloneToolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bridge.build_args(**bad)
 
-    def test_status_needs_only_normal(self):
-        server = self.server("normal")
-        with patch("mycomp_bot_engine.server.run_ai_iclone",
-                   return_value={"isError": False, "exit": 0, "text": "ok"}) as backend:
-            answer = self.invoke(server, command="status")
-        self.assertEqual(answer["status"], "completed")
-        self.assertFalse(answer["changed"])
-        self.assertEqual(backend.call_args.args[0], ["status"])
-
-    def test_do_needs_elevated(self):
-        with patch("mycomp_bot_engine.server.run_ai_iclone") as backend:
-            answer = self.invoke(self.server("normal"), command="do")
-        self.assertEqual(answer["status"], "failed")
-        backend.assert_not_called()
-        with patch("mycomp_bot_engine.server.run_ai_iclone",
-                   return_value={"isError": False, "exit": 2, "text": "STOP"}) as backend:
-            answer = self.invoke(self.server("elevated"), command="do")
-        self.assertTrue(answer["changed"])
-        self.assertEqual(backend.call_args.args[0], ["do"])
+    def test_legacy_endpoint_never_launches_cli(self):
+        for level in ("normal", "elevated", "full"):
+            for command in ("status", "do"):
+                with patch.object(bridge, "run_ai_iclone", side_effect=AssertionError("legacy CLI called")) as backend:
+                    answer = self.invoke(self.server(level), command=command)
+                self.assertEqual(answer["status"], "failed")
+                self.assertFalse(answer["changed"])
+                self.assertTrue(answer["results"][0]["retired"])
+                self.assertEqual(answer["results"][0]["replacement"], "iclone_native")
+                backend.assert_not_called()
 
     def test_missing_exe_is_reported(self):
         with patch.object(bridge, "find_exe", return_value=None):

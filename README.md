@@ -129,7 +129,7 @@ The OpenAI Tunnel now authenticates to the loopback engine with a locally genera
 
 ## 2026-11-13 performance experiment — one-call read-only preflight (unreleased)
 
-**Measured on DESKTOP-F1PJT4S through ChatGPT → Dino Tunnel, identical 16 safe file-existence checks:**
+**Measured on a Windows test machine through ChatGPT → Dino Tunnel, identical 16 safe file-existence checks:**
 
 | Method | Wall clock | Successful checks | Workload speedup |
 | --- | ---: | ---: | ---: |
@@ -522,3 +522,13 @@ launcher จะสร้าง `.venv` ใน repository และติดต�
 
 ## Release v1.1.23: Windows MCP tools and UI automation
 Adds filesystem, batch_read, diagnostics, and full-control-only windows_automation to the MCP engine. The existing Windows UI bridge is retained, with selected-window capture and window frame resizing implemented. Existing OAuth, configured roots, tunnel settings, and credential storage remain unchanged. Restart MyComp Bot after updating so the Engine registers the new tools.
+
+
+## v1.1.70 Preview — opt-in testing
+
+This preview adds bounded Windows file search, desktop MCP fixes and an optional native iClone 8 MCP tool. The native path does not depend on Ai-iclone.exe; the old ai_iclone endpoint is a retired notice in this preview.
+
+- Existing Windows installation: extract the complete preview ZIP and run Prepare MyComp Bot Preview.bat. This stages a separate managed version without stopping the running host or changing its connection settings. Save current work, exit the old host from the tray, then launch the staged version using the printed path. Exit the preview before launching the old version to roll back.
+- Fresh Windows installation: follow the existing requirements and first-install guide above. The preview staging utility requires an existing supported Python 3.11+ installation.
+- iClone 8 is optional. Run Install iClone Native Bridge.bat only on a machine that needs it. The installer discovers the iClone location and defaults to read-only. See [Dino Native iClone](docs/DINO_NATIVE_ICLONE.md).
+- Existing automatic updates continue to select stable releases only. Native writes remain experimental. This is not a universal all-OS or all-hardware compatibility certification.

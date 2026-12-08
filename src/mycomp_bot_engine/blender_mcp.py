@@ -67,10 +67,10 @@ def run_blender_mcp(operation: str, tool: str | None = None,
         return {"addon_listening": is_addon_listening(), "host": HOST, "port": PORT}
     if operation not in {"list_tools", "call_tool"}:
         raise ValueError("Unknown Blender MCP operation")
-    if operation == "call_tool" and not is_addon_listening():
-        raise ConnectionError("Blender GUI addon is not listening on 127.0.0.1:9876")
     if operation == "call_tool" and (tool is None or tool not in KNOWN_TOOLS):
         raise ValueError("Unrecognized Blender MCP tool")
     if not isinstance(arguments, dict) and arguments is not None:
         raise ValueError("Blender MCP tool arguments must be a JSON object")
+    if operation == "call_tool" and not is_addon_listening():
+        raise ConnectionError("Blender GUI addon is not listening on 127.0.0.1:9876")
     return asyncio.run(_invoke(operation, tool, arguments or {}))
