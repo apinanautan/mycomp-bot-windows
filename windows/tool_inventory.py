@@ -30,6 +30,7 @@ DETAILS = {
     "blender_mcp": "เชื่อม Blender ผ่าน Add-on ที่รองรับ",
     "ai_iclone": "ช่องเดิมที่เลิกใช้งานแล้ว ไม่เปิด Ai-iclone.exe",
     "iclone_native": "อ่านข้อมูล iClone 8 ผ่าน RLPy; รุ่น Stable ยังปิดคำสั่งแก้ฉาก",
+    "gen_image": "Gen Image: สร้างภาพผ่าน GPT Web ผ่าน Tidmunz Studio เท่านั้น",
     "rustwtm": "ตรวจ CPU, RAM, Disk และโปรเซสด้วย CLI ต้นฉบับแบบอ่านอย่างเดียว",
 }
 
@@ -142,6 +143,8 @@ def collect(root: Path, data: Path, expected_pid=None, *, health=None) -> dict:
             state="Requires Blender add-on"
         elif name=="iclone_native":
             state=native_state(root,data)
+        elif name=="gen_image":
+            state="GPT Web via Tidmunz Studio · ตรวจด้วย status"
         elif name=="rustwtm":
             state=rustwtm_state(root,data)
         add("MCP",name,state,DETAILS.get(name,"ดูรายละเอียดจาก schema ของ MCP ที่เชื่อมต่อ"))

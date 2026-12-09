@@ -267,7 +267,7 @@ class NativeContractTests(unittest.TestCase):
             srv=make(level)
             try:
                 tools={t.name:t for t in asyncio.run(srv.list_tools())}
-                self.assertEqual(len(tools),17)
+                self.assertEqual(len(tools),19)
                 self.assertEqual(set(tools["iclone_native"].inputSchema["properties"]["action"]["enum"]),set(n.FIELDS))
                 fn=srv._tool_manager.get_tool("iclone_native").fn
                 with patch.object(n,"request",return_value={"data":{"ok":True}}) as req:

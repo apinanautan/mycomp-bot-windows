@@ -162,7 +162,7 @@ class HTTPIntegrationTests(unittest.TestCase):
             self.assertEqual(tools.status_code, 200, tools.text)
             names = {tool["name"] for tool in tools.json()["result"]["tools"]}
             self.assertEqual(names, set(TOOL_NAMES))
-            self.assertEqual(len(names), 17)
+            self.assertEqual(len(names), 19)
 
             # A saved owner rule is available to an authorized client without
             # restarting the server; it is never published on /health.
@@ -269,7 +269,7 @@ class HTTPIntegrationTests(unittest.TestCase):
             self.assertEqual(tools.status_code, 200, tools.text)
             names = {tool["name"] for tool in tools.json()["result"]["tools"]}
             self.assertEqual(names, set(TOOL_NAMES))
-            self.assertEqual(len(names), 17)
+            self.assertEqual(len(names), 19)
 
             status_response = client.post(
                 "/mcp", headers=protocol_headers,

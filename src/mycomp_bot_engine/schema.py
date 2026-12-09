@@ -18,4 +18,6 @@ TOOL_NAMES = (
     "ai_iclone",
     "iclone_native",
     "rustwtm",
+    "safe_hair",
+    "gen_image",
 )

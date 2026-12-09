@@ -81,7 +81,7 @@ class WindowsMcpExtensionTests(unittest.TestCase):
     def test_diagnostics_excludes_secrets(self):
         result = self.call("diagnostics")
         item = result["results"][0]
-        self.assertEqual(item["tool_count"], 17)
+        self.assertEqual(item["tool_count"], 19)
         self.assertEqual(len(item["tools"]), 17)
         self.assertIn("rustwtm", item["tools"])
         self.assertIn("iclone_native", item["tools"])
