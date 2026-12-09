@@ -8,15 +8,21 @@ from pathlib import Path
 from uuid import uuid4
 
 
+RUNTIME_FILES = {
+    "source": "SAFE-Hair/pyproject.toml",
+    "checkpoint": "SAFE-Hair/checkpoints/safehair_hair20k.pt",
+    "curl_bank": "SAFE-Hair/checkpoints/curl_bank.npz",
+    "template": "SAFE-Hair/assets/usc_template.npz",
+}
+WINDOWS_PYTHON = ".venv/Scripts/python.exe"
+
+
 def runtime_paths(data_dir: Path) -> dict[str, Path]:
     root = (data_dir / "safe-hair").resolve()
     if not root.is_relative_to(data_dir.resolve()):
         raise PermissionError("SAFE-Hair runtime must be inside MyComp Bot data")
-    py = root / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
-    return {"root": root, "python": py, "source": root / "SAFE-Hair/pyproject.toml",
-            "checkpoint": root / "SAFE-Hair/checkpoints/safehair_hair20k.pt",
-            "curl_bank": root / "SAFE-Hair/checkpoints/curl_bank.npz",
-            "template": root / "SAFE-Hair/assets/usc_template.npz"}
+    py = root / (WINDOWS_PYTHON if os.name == "nt" else ".venv/bin/python")
+    return {"root": root, "python": py, **{key: root / name for key, name in RUNTIME_FILES.items()}}
 
 
 def run_safe_hair(data_dir: Path, action: str, image: str | None = None,

@@ -67,8 +67,21 @@ class ToolInventoryTests(unittest.TestCase):
         receipt={"backend":"uv","uv_version":"0.12.21","lock_sha256":hashlib.sha256(lock.read_bytes()).hexdigest(),"seconds":3.5}
         (fixture/".venv/mycomp-package-manager.json").write_text(json.dumps(receipt))
         self.assertEqual(uv_status(),"Last install: uv 0.12.21 (3.50s)")
+        self.assertEqual(inv.collect(fixture,self.data,health={})["version"], "1.1.76")
         lock.write_bytes(b"changed")
         self.assertIn("no completed",uv_status())
+
+    def test_safe_hair_reuses_existing_runtime_without_launching(self):
+        from mycomp_bot_engine.safe_hair import RUNTIME_FILES, WINDOWS_PYTHON
+        names = {"python": WINDOWS_PYTHON, **RUNTIME_FILES}
+        self.assertEqual(inv.safe_hair_missing(ROOT, self.data), list(names))
+        for relative in names.values():
+            target = self.data / "safe-hair" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"fixture")
+        self.assertEqual(inv.safe_hair_missing(ROOT, self.data), [])
+        result = inv.collect(ROOT, self.data, health={})
+        self.assertIn("ทดสอบเท่านั้น", next(r[2] for r in result["rows"] if r[1] == "safe_hair"))
 
     def test_main_and_tray_entries(self):
         gui=(ROOT/"windows/MyCompBot.py").read_text(encoding="utf-8")

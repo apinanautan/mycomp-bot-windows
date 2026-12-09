@@ -11,6 +11,7 @@ import re
 import stat
 import threading
 import time
+import webbrowser
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 DETAILS = {
@@ -30,6 +31,7 @@ DETAILS = {
     "blender_mcp": "เชื่อม Blender ผ่าน Add-on ที่รองรับ",
     "ai_iclone": "ช่องเดิมที่เลิกใช้งานแล้ว ไม่เปิด Ai-iclone.exe",
     "iclone_native": "อ่านข้อมูล iClone 8 ผ่าน RLPy; รุ่น Stable ยังปิดคำสั่งแก้ฉาก",
+    "safe_hair": "สร้างผม 3D จากภาพ; ใช้เฉพาะทดสอบแบบไม่เชิงพาณิชย์",
     "gen_image": "Gen Image: สร้างภาพผ่าน GPT Web ผ่าน Tidmunz Studio เท่านั้น",
     "rustwtm": "ตรวจ CPU, RAM, Disk และโปรเซสด้วย CLI ต้นฉบับแบบอ่านอย่างเดียว",
 }
@@ -122,6 +124,24 @@ def rustwtm_state(root: Path, data: Path) -> str:
         return "CLI status unverified"
 
 
+SAFE_HAIR_GUIDE = "https://github.com/SAFE-Hair/Code#checkpoints"
+
+
+def safe_hair_missing(root: Path, data: Path) -> list[str]:
+    values = literals(root / "src/mycomp_bot_engine/safe_hair.py", {"RUNTIME_FILES", "WINDOWS_PYTHON"})
+    runtime = data / "safe-hair"
+    missing = []
+    for name, relative in {"python": values["WINDOWS_PYTHON"], **values["RUNTIME_FILES"]}.items():
+        path = runtime / relative
+        try:
+            local = all(ordinary(parent) for parent in path.parents if parent == data or parent.is_relative_to(data))
+            if not local or not ordinary(path) or not path.is_file() or path.stat().st_size <= 0:
+                missing.append(name)
+        except OSError:
+            missing.append(name)
+    return missing
+
+
 def collect(root: Path, data: Path, expected_pid=None, *, health=None) -> dict:
     version = bounded_bytes(root/"VERSION",128).decode("utf-8").strip()
     names = literals(root/"src/mycomp_bot_engine/schema.py",{"TOOL_NAMES"})["TOOL_NAMES"]
@@ -145,6 +165,12 @@ def collect(root: Path, data: Path, expected_pid=None, *, health=None) -> dict:
             state=native_state(root,data)
         elif name=="gen_image":
             state="GPT Web via Tidmunz Studio · ตรวจด้วย status"
+        elif name=="safe_hair":
+            try:
+                missing = safe_hair_missing(root, data)
+                state = "ชุดรันในเครื่องครบ · ทดสอบเท่านั้น" if not missing else "ยังขาดชุดรัน · เปิดการตั้งค่า SAFE-Hair"
+            except (OSError, ValueError, KeyError, SyntaxError, TypeError):
+                state = "ตรวจชุดรันไม่ได้"
         elif name=="rustwtm":
             state=rustwtm_state(root,data)
         add("MCP",name,state,DETAILS.get(name,"ดูรายละเอียดจาก schema ของ MCP ที่เชื่อมต่อ"))
@@ -172,13 +198,13 @@ def collect(root: Path, data: Path, expected_pid=None, *, health=None) -> dict:
         lock_digest = hashlib.sha256(bounded_bytes(root/"requirements.lock",2_000_000)).hexdigest()
         if receipt.get("lock_sha256") == lock_digest and receipt.get("backend") in {"uv","pip"}:
             backend = receipt["backend"]
-            version = receipt.get("uv_version") if backend == "uv" else ""
-            if backend=="uv" and (not isinstance(version,str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)):
+            uv_version = receipt.get("uv_version") if backend == "uv" else ""
+            if backend=="uv" and (not isinstance(uv_version,str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",uv_version)):
                 raise ValueError("Invalid uv version receipt")
             seconds = receipt.get("seconds")
             if type(seconds) not in (int,float) or not 0<=seconds<=3600:
                 raise ValueError("Invalid timing")
-            package_state = f"Last install: {backend} {version or ''} ({seconds:.2f}s)"
+            package_state = f"Last install: {backend} {uv_version or ''} ({seconds:.2f}s)"
     except (OSError,ValueError,TypeError,AttributeError):
         pass
     add("Local utility","uv / package installer",package_state,"ใช้ uv ต้นฉบับที่ตรวจ hash แล้วติดตั้ง Python packages ของ Dino เท่านั้น; pip สำรองก่อนเริ่มติดตั้ง ไม่ใช่ MCP เพิ่ม")
@@ -197,7 +223,7 @@ def report_text(report: dict) -> str:
 
 def show(owner, root: Path, data: Path, get_pid):
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import messagebox, ttk
     existing=getattr(owner,"_tool_inventory_window",None)
     if existing is not None and existing.winfo_exists():
         existing.deiconify();existing.lift()
@@ -270,6 +296,20 @@ def show(owner, root: Path, data: Path, get_pid):
             except Exception:pending.put(("error",None))
         threading.Thread(target=worker,daemon=True,name="dino-tool-inventory").start()
         timer=window.after(100,poll)
+    def hair_setup():
+        try:
+            missing = safe_hair_missing(root, data)
+        except (OSError, ValueError, KeyError, SyntaxError, TypeError):
+            messagebox.showerror("SAFE-Hair", "ตรวจชุดรันในเครื่องไม่ได้", parent=window)
+            return
+        if not missing:
+            messagebox.showinfo("SAFE-Hair", "ใช้ชุดที่ติดตั้งในเครื่องนี้ได้เลย ไม่ต้องโหลดซ้ำ\n"
+                                "การตรวจนี้ไม่ได้รันสร้างผม ใช้ได้เฉพาะทดสอบแบบไม่เชิงพาณิชย์", parent=window)
+            return
+        if messagebox.askyesno("SAFE-Hair", "ไฟล์ที่ขาด: " + ", ".join(missing) +
+                               "\nชุดนี้ใช้ทดสอบแบบไม่เชิงพาณิชย์เท่านั้น\nเปิดคู่มือจากผู้พัฒนาไหม?", parent=window):
+            webbrowser.open(SAFE_HAIR_GUIDE)
+
     def close():
         nonlocal closed
         closed=True
@@ -281,7 +321,9 @@ def show(owner, root: Path, data: Path, get_pid):
     refresh_button=ttk.Button(buttons,text="Refresh",command=refresh)
     refresh_button.pack(side="left",padx=(0,8))
     copy_button=ttk.Button(buttons,text="คัดลอกรายการ",command=copy_report,state="disabled")
-    copy_button.pack(side="left")
+    copy_button.pack(side="left",padx=(0,8))
+    if "safe_hair" in literals(root/"src/mycomp_bot_engine/schema.py", {"TOOL_NAMES"})["TOOL_NAMES"]:
+        ttk.Button(buttons,text="ตั้งค่า SAFE-Hair",command=hair_setup).pack(side="left")
     ttk.Button(buttons,text="ปิด",command=close).pack(side="right")
     window.protocol("WM_DELETE_WINDOW",close)
     refresh()
