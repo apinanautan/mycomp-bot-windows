@@ -23,6 +23,10 @@ Use the existing project AGENTS.md and its existing STATE.md as the authoritativ
 ## Shared Instructions and verification
 The local Instructions editor stores one owner-shared text record in the existing protected app configuration directory (agent-instructions.txt). diagnostics returns its current text, source and revision on every call; no restart or reinstallation of skills is required to read a saved edit. The MCP startup instruction tells clients to read this field. Do not put credentials or private project content in the shared text: it is visible to clients allowed to call diagnostics. Invalid or unreadable owner content is surfaced, not replaced silently. This feature provides a local Save button and no remote write action; existing broader shell/desktop permissions are unchanged. The verification snapshot describes the server at the time of the call, not proof that each client has refreshed its tools or that a project task succeeded. Existing project STATE.md/HANDOFF.md remains the work record. Skills explain workflows; the shared record holds owner preferences, not tool availability or fabricated evidence.
 
+### Optional fastsh (Windows)
+
+The owner can stage the official Windows x86_64 fastsh 1.4.2 binary in the existing Dino data directory at `fastsh/fastsh.exe`. The engine diagnostics verifies the exact pinned size and SHA-256, reports its explicit path only when shell is enabled and the existing effective permission is full, and never runs or installs it. Use the existing shell tool for explicit independent authorized `fastsh batch` commands, with bounded concurrency and output. Keep the existing batch_read for ordinary file reads; keep scene changes and dependent commands sequential through their native tools and receipts. Do not install agent hooks, expose the raw fastsh MCP server, or change credentials/permissions. Local benchmark results are not end-to-end ChatGPT speed; measure representative workloads before selecting a route. The external runner's root fence is not an OS sandbox.
+
 ### Live Workspace receipts
 
 The existing engine queue emits observation events only after worker admission.

@@ -32,6 +32,7 @@ from pydantic import AnyHttpUrl, Field
 from .blender_mcp import READ_TOOLS, run_blender_mcp
 from . import iclone_native as native_iclone
 from .rustwtm_mcp import run_rustwtm
+from .fastsh_status import fastsh_status
 from .workspace_activity import observe_call
 from .safe_hair import run_safe_hair
 from .gen_image import run_gen_image
@@ -866,7 +867,8 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                 "optional_integrations": {"iclone_native": "read-only; query status for bridge actions",
                                           "rustwtm": "read-only; query status for installed CLI",
                                           "workspace_audit": "local read-only script; filename/extension/age review, no automatic deletion",
-                                          "zword": "not registered; upstream executable not verified"},
+                                          "zword": "not registered; upstream executable not verified",
+                                          "fastsh": fastsh_status(settings.data_dir, shell_enabled=settings.allow_shell, full_control=full_control())},
                 "filesystem_roots_configured": len(settings.allowed_roots),
                 "filesystem_read_limit_bytes": settings.max_read_bytes,
                 "shell_enabled": settings.allow_shell,

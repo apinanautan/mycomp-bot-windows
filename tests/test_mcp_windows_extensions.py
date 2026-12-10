@@ -87,6 +87,9 @@ class WindowsMcpExtensionTests(unittest.TestCase):
         self.assertCountEqual(item["tools"], TOOL_NAMES)
         self.assertIn("safe_hair", item["tools"])
         self.assertIn("gen_image", item["tools"])
+        from mycomp_bot_engine.fastsh_status import os
+        self.assertEqual(item["optional_integrations"]["fastsh"]["status"],
+                         "unavailable" if os.name == "nt" else "unsupported_platform")
         self.assertIn("rustwtm", item["tools"])
         self.assertIn("iclone_native", item["tools"])
         self.assertIn("mycomp-operator", item["skill_catalog"]["names"])
