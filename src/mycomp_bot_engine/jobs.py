@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .database import Database
+from .workspace_activity import job_context, display_output
 
 
 class Shell:
@@ -35,6 +36,7 @@ class Shell:
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self._output: dict[str, dict[str, bytearray]] = {}
         self._output_truncated: dict[str, dict[str, bool]] = {}
+        self._workspace_live: dict[str, float] = {}
         self._finishers: dict[str, threading.Thread] = {}
         self._foreground_done: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
@@ -196,12 +198,29 @@ class Shell:
             if not done.wait(timeout=8): raise RuntimeError("foreground job cleanup did not finish")
 
     def _append(self, job_id: str, key: str, chunk: bytes) -> None:
+        preview = None
         with self._lock:
             output = self._output[job_id][key]
             output.extend(chunk)
             if len(output) > self.max_output:
                 del output[:-self.max_output]
                 self._output_truncated[job_id][key] = True
+            now = time.monotonic()
+            if job_id in self._workspace_live and now-self._workspace_live[job_id] >= .5:
+                self._workspace_live[job_id] = now
+                preview = {k: v.decode("utf-8", errors="replace") for k,v in self._output[job_id].items()}
+                preview.update({k+"_truncated": v for k,v in self._output_truncated[job_id].items()})
+        if preview is not None:
+            try:
+                # Same durable job owner; bounded display snapshot, never a second job DB.
+                with self.database.transaction():
+                    stored = self.database.job(job_id)
+                    if stored and stored["state"] == "running":
+                        stored["workspace_display"] = display_output(preview)
+                        self.database.transition_job(job_id, {"running"}, "running", stored)
+            except Exception:
+                # A monitor failure cannot fail or replay the underlying command.
+                pass
 
     def _snapshot(self, job_id: str) -> dict[str, Any]:
         with self._lock:
@@ -278,28 +297,32 @@ class Shell:
             if self._shutdown: raise RuntimeError("shell is shutting down")
         if not self._background_slots.acquire(blocking=False): raise RuntimeError("background job limit reached")
         job_id = uuid.uuid4().hex
+        started = time.time()
+        workspace = job_context()
+        visible = bool(workspace.get("workspace", {}).get("scope", {}).get("display_safe"))
         self.database.save_job(job_id, "starting", {
-            "argv": argv, "cwd": str(cwd), "started": time.time(), "resumed_from": resumed_from,
-            "unrestricted": unrestricted,
+            "argv": argv, "cwd": str(cwd), "started": started, "resumed_from": resumed_from,
+            "unrestricted": unrestricted, **workspace,
         })
         try:
             checked, checked_cwd = self._check(argv, cwd, unrestricted=unrestricted)
             process = self._popen(checked, checked_cwd, unrestricted=unrestricted)
         except BaseException as error:
-            self.database.transition_job(job_id, {"starting"}, "failed", {"argv": argv, "cwd": str(cwd), "error": str(error)})
+            self.database.transition_job(job_id, {"starting"}, "failed", {"argv": argv, "cwd": str(cwd), "error": str(error), "started": started, "finished_at": time.time(), **workspace})
             self._background_slots.release()
             raise
         with self._lock:
             self.processes[job_id] = process
             self._output[job_id] = {"stdout": bytearray(), "stderr": bytearray()}
             self._output_truncated[job_id] = {"stdout": False, "stderr": False}
+            if visible: self._workspace_live[job_id] = 0.
         self.database.transition_job(job_id, {"starting"}, "running", {
-            "argv": checked, "cwd": str(checked_cwd), "started": time.time(), "resumed_from": resumed_from,
-            "unrestricted": unrestricted,
+            "argv": checked, "cwd": str(checked_cwd), "started": started, "resumed_from": resumed_from,
+            "unrestricted": unrestricted, **workspace,
         })
 
         def reader(stream: Any, key: str) -> None:
-            for chunk in iter(lambda: stream.read(4096), b""): self._append(job_id, key, chunk)
+            for chunk in iter(lambda: getattr(stream, "read1", stream.read)(4096), b""): self._append(job_id, key, chunk)
             stream.close()
 
         readers = [threading.Thread(target=reader, args=(stream, key), daemon=True) for stream, key in ((process.stdout, "stdout"), (process.stderr, "stderr"))]
@@ -319,7 +342,9 @@ class Shell:
                 for thread in readers:
                     thread.join(timeout=3)
                     if thread.is_alive(): raise RuntimeError("background output reader did not finish")
-                payload = {"argv": checked, "cwd": str(checked_cwd), "started": time.time(), "resumed_from": resumed_from, "exit_code": code, **self._snapshot(job_id)}
+                snapshot = self._snapshot(job_id)
+                payload = {"argv": checked, "cwd": str(checked_cwd), "started": started, "finished_at": time.time(), "resumed_from": resumed_from, "exit_code": code, "unrestricted": unrestricted, **workspace, **snapshot}
+                if visible: payload["workspace_display"] = display_output(snapshot)
                 self.database.transition_job(job_id, {"starting", "running"}, "timed_out" if timed_out else "finished", payload)
             finally:
                 with self._lock:
@@ -327,6 +352,7 @@ class Shell:
                         self.processes.pop(job_id, None)
                         self._output.pop(job_id, None)
                         self._output_truncated.pop(job_id, None)
+                        self._workspace_live.pop(job_id, None)
                     self._finishers.pop(job_id, None)
                 if group_cleaned: self._background_slots.release()
 
@@ -388,27 +414,31 @@ class Shell:
             return waited
 
         job_id = uuid.uuid4().hex
+        started = time.time()
+        workspace = job_context()
+        visible = bool(workspace.get("workspace", {}).get("scope", {}).get("display_safe"))
         with self._lifecycle_lock:
             with self._lock:
                 if self._shutdown: raise RuntimeError("shell is shutting down")
             self.database.save_job(job_id, "running", {
-                "argv": argv, "cwd": str(cwd), "started": time.time(), "unrestricted": unrestricted,
+                "argv": argv, "cwd": str(cwd), "started": started, "unrestricted": unrestricted, **workspace,
             })
             try:
                 checked, checked_cwd = self._check(argv, cwd, unrestricted=unrestricted)
                 process = self._popen(checked, checked_cwd, unrestricted=unrestricted)
             except BaseException as error:
-                self.database.transition_job(job_id, {"running"}, "failed", {"argv": argv, "cwd": str(cwd), "error": str(error)})
+                self.database.transition_job(job_id, {"running"}, "failed", {"argv": argv, "cwd": str(cwd), "error": str(error), "started": started, "finished_at": time.time(), **workspace})
                 raise
             done = threading.Event()
             with self._lock:
                 self.processes[job_id] = process
                 self._output[job_id] = {"stdout": bytearray(), "stderr": bytearray()}
                 self._output_truncated[job_id] = {"stdout": False, "stderr": False}
+                if visible: self._workspace_live[job_id] = 0.
                 self._foreground_done[job_id] = done
 
         def reader(stream: Any, key: str) -> None:
-            for chunk in iter(lambda: stream.read(4096), b""): self._append(job_id, key, chunk)
+            for chunk in iter(lambda: getattr(stream, "read1", stream.read)(4096), b""): self._append(job_id, key, chunk)
             stream.close()
 
         threads = [threading.Thread(target=reader, args=(stream, key), daemon=True) for stream, key in ((process.stdout, "stdout"), (process.stderr, "stderr"))]
@@ -426,8 +456,10 @@ class Shell:
                 if thread.is_alive(): raise RuntimeError("foreground output reader did not finish")
             result = {"exit_code": process.returncode, **self._snapshot(job_id)}
             finished_payload = {
-                "argv": checked, "cwd": str(checked_cwd), "unrestricted": unrestricted, **result,
+                "argv": checked, "cwd": str(checked_cwd), "unrestricted": unrestricted,
+                "started": started, "finished_at": time.time(), **workspace, **result,
             }
+            if visible: finished_payload["workspace_display"] = display_output(result)
             if timed_out:
                 self.database.transition_job(job_id, {"running"}, "timed_out", finished_payload)
                 raise TimeoutError("foreground command timed out")
@@ -440,6 +472,7 @@ class Shell:
                     self.processes.pop(job_id, None)
                     self._output.pop(job_id, None)
                     self._output_truncated.pop(job_id, None)
+                    self._workspace_live.pop(job_id, None)
                 self._foreground_done.pop(job_id, None)
             done.set()
 
@@ -487,7 +520,10 @@ class Shell:
             return self.database.job(job_id) or {"id": job_id, "state": "denied"}
         if operation == "cancel":
             payload = {key: value for key, value in stored.items() if key not in {"id", "state"}}
-            payload.update({"cancelled": True, **self._snapshot(job_id)})
+            snapshot = self._snapshot(job_id)
+            payload.update({"cancelled": True, "finished_at": time.time(), **snapshot})
+            if payload.get("workspace", {}).get("scope", {}).get("display_safe"):
+                payload["workspace_display"] = display_output(snapshot)
             transitioned = self.database.transition_job(job_id, {"starting", "running"}, "cancelled", payload)
             if transitioned and process: self._kill_group(process)
             stored = self.database.job(job_id)

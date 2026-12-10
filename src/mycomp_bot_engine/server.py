@@ -32,6 +32,7 @@ from pydantic import AnyHttpUrl, Field
 from .blender_mcp import READ_TOOLS, run_blender_mcp
 from . import iclone_native as native_iclone
 from .rustwtm_mcp import run_rustwtm
+from .workspace_activity import observe_call
 from .safe_hair import run_safe_hair
 from .gen_image import run_gen_image
 from .shared_instructions import read_shared
@@ -405,7 +406,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
             user = str(getattr(token, "client_id", None) or "local-owner")
             return await resources.tool_queue.execute(
                 user, function.__name__,
-                lambda: asyncio.to_thread(function, **arguments),
+                lambda: asyncio.to_thread(observe_call, runtime, function, arguments),
                 request_id=arguments.get("request_id"),
             )
         return run
@@ -514,14 +515,22 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                         cwd = step.get("cwd", ".")
                         if not isinstance(cwd, str):
                             raise ValueError("cwd must be a string")
-                        result = shell_engine.run(
-                            mode, argv, resolve_shell_cwd(cwd),
-                            timeout_seconds=step.get("timeout_seconds", 120),
-                            max_output_bytes=step.get("max_output_bytes"),
-                            tail_lines=step.get("tail_lines"),
-                            include_stdout=step.get("include_stdout", True),
-                            include_stderr=step.get("include_stderr", True),
-                            unrestricted=full_control(),
+                        def execute_shell(**_):
+                            return shell_engine.run(
+                                mode, argv, resolve_shell_cwd(cwd),
+                                timeout_seconds=step.get("timeout_seconds", 120),
+                                max_output_bytes=step.get("max_output_bytes"),
+                                tail_lines=step.get("tail_lines"),
+                                include_stdout=step.get("include_stdout", True),
+                                include_stderr=step.get("include_stderr", True),
+                                unrestricted=full_control(),
+                            )
+                        # Preserve the real child command and per-step workspace scope
+                        # without expanding permissions or changing the batch API.
+                        result = observe_call(
+                            runtime, execute_shell,
+                            {**step, "executable": argv[0], "arguments": argv[1:]},
+                            tool_name="shell", batch_index=index,
                         )
                         if result.get("state") == "finished" and result.get("exit_code") not in (None, 0):
                             raise RuntimeError(f"shell exited with code {result['exit_code']}")

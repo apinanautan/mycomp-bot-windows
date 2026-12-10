@@ -22,3 +22,18 @@ Use the existing project AGENTS.md and its existing STATE.md as the authoritativ
 
 ## Shared Instructions and verification
 The local Instructions editor stores one owner-shared text record in the existing protected app configuration directory (agent-instructions.txt). diagnostics returns its current text, source and revision on every call; no restart or reinstallation of skills is required to read a saved edit. The MCP startup instruction tells clients to read this field. Do not put credentials or private project content in the shared text: it is visible to clients allowed to call diagnostics. Invalid or unreadable owner content is surfaced, not replaced silently. This feature provides a local Save button and no remote write action; existing broader shell/desktop permissions are unchanged. The verification snapshot describes the server at the time of the call, not proof that each client has refreshed its tools or that a project task succeeded. Existing project STATE.md/HANDOFF.md remains the work record. Skills explain workflows; the shared record holds owner preferences, not tool availability or fabricated evidence.
+
+### Live Workspace receipts
+
+The existing engine queue emits observation events only after worker admission.
+Existing shell jobs are the source of running output, exit status, and elapsed time.
+A command may be finished even though artifact QA is still outstanding; the
+observer does not confer QA approval or retry a job. Capture command/output only
+with explicit workspace display opt-in and never submit secrets for display.
+For CC5, attach metadata.workspace with workflow=cc5, story, actor and step
+from the active selection; for iClone retain story and part. For a shell step
+inside batch_execute, put the same metadata on that step; each child receipt
+records its own call ID, parent call ID and batch index. A masked or truncated
+command disables display of its output even if display was requested. These labels
+associate a receipt with a view, not authorization to change the selection.
+Keep the existing project evidence and Preview as the authority on QA.

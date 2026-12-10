@@ -6,6 +6,7 @@ from pathlib import Path
 
 from mycomp_bot_engine.config import Settings
 from mycomp_bot_engine.server import build_server
+from mycomp_bot_engine.schema import TOOL_NAMES
 
 
 class WindowsMcpExtensionTests(unittest.TestCase):
@@ -82,7 +83,10 @@ class WindowsMcpExtensionTests(unittest.TestCase):
         result = self.call("diagnostics")
         item = result["results"][0]
         self.assertEqual(item["tool_count"], 19)
-        self.assertEqual(len(item["tools"]), 17)
+        self.assertEqual(item["tool_count"], len(item["tools"]))
+        self.assertCountEqual(item["tools"], TOOL_NAMES)
+        self.assertIn("safe_hair", item["tools"])
+        self.assertIn("gen_image", item["tools"])
         self.assertIn("rustwtm", item["tools"])
         self.assertIn("iclone_native", item["tools"])
         self.assertIn("mycomp-operator", item["skill_catalog"]["names"])
