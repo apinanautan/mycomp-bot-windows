@@ -451,5 +451,87 @@ class StartupAutoUpdateTests(unittest.TestCase):
         self.assertIn("network unavailable", bot.update_status.set.call_args.args[0])
 
 
+class SimpleTrayTests(unittest.TestCase):
+    def test_manual_release_checks_both_channels(self):
+        stable={"tag":"v1.1.81","url":"stable"}
+        preview={"tag":"v1.1.82","url":"preview","channel":"preview"}
+        with patch.object(update,"latest_release",return_value=stable), patch.object(update,"latest_preview_release",return_value=preview):
+            self.assertEqual(update.latest_manual_release(),preview)
+        with patch.object(update,"latest_release",return_value={**stable,"tag":"v1.1.82"}), patch.object(update,"latest_preview_release",return_value=preview):
+            self.assertNotIn("channel",update.latest_manual_release())
+        with patch.object(update,"latest_release",return_value=stable), patch.object(update,"latest_preview_release",side_effect=ValueError("No compatible published Preview release is available")):
+            self.assertEqual(update.latest_manual_release(),stable)
+
+    def test_manual_check_routes_to_both_channels(self):
+        import queue
+        from windows import MyCompBot as gui
+        from unittest.mock import MagicMock
+        bot=object.__new__(gui.MyCompBot)
+        bot.update_queue=queue.Queue()
+        bot.update_status=MagicMock()
+        bot.update_busy=False
+        bot._closing=False
+        preview={"tag":"v99.0.0","url":"preview","channel":"preview"}
+        with patch.object(gui.threading,"Thread") as thread:
+            gui.MyCompBot._request_update(bot)
+        self.assertTrue(bot._update_manual_both)
+        thread.return_value.start.assert_called_once()
+        with patch.object(gui.app_update,"latest_manual_release",return_value=preview) as both:
+            gui.MyCompBot._check_update_worker(bot)
+        both.assert_called_once()
+        self.assertEqual(bot.update_queue.get_nowait(),("available",preview))
+
+    def test_tray_keeps_only_five_main_commands(self):
+        from windows import MyCompBot as gui
+        from unittest.mock import MagicMock
+        bot=MagicMock()
+        menu=gui.MyCompBot._tray_menu(bot)
+        self.assertEqual([item.text for item in menu.items],
+          ["Open MyComp Bot","Check Updates","Restart MyComp Bot","More","Exit"])
+        more=menu.items[3].submenu
+        self.assertTrue(any(item.text=="Tools / MCP" for item in more.items))
+        self.assertTrue(any(item.text=="Instructions" for item in more.items))
+
+    def test_restart_cancels_without_stopping_and_launches_existing_helper(self):
+        from windows import MyCompBot as gui
+        from unittest.mock import MagicMock
+        bot=MagicMock()
+        bot.update_busy=False
+        bot._closing=False
+        with patch.object(gui.messagebox,"askyesno",return_value=False), patch.object(gui.subprocess,"Popen") as launch:
+            gui.MyCompBot._restart_application(bot)
+            launch.assert_not_called()
+            bot._quit.assert_not_called()
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)/"app"
+            exe=root/".venv/Scripts/pythonw.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            with patch.object(gui,"ROOT",root), patch.object(gui,"APP_DATA",Path(folder)/"data"), \
+                 patch.object(gui.messagebox,"askyesno",return_value=True), patch.object(gui.subprocess,"Popen") as launch:
+                gui.MyCompBot._restart_application(bot)
+            args=launch.call_args.args[0]
+            self.assertIn("--restart-only",args)
+            self.assertIn(str(root),args)
+            bot._quit.assert_called_once()
+
+    def test_restart_helper_waits_for_parent_without_installing(self):
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)/"app"
+            for name in (".venv/Scripts/pythonw.exe","windows/MyCompBot.py"):
+                f=root/name
+                f.parent.mkdir(parents=True,exist_ok=True)
+                f.touch()
+            log=Path(folder)/"restart.log"
+            with patch.object(sys,"argv",["helper","--root",str(root),"--restart-only","--parent-pid","123","--log",str(log)]), \
+                 patch.object(update,"wait_for_parent") as wait, patch.object(update,"restart") as restart, \
+                 patch.object(update,"install_managed_release") as install:
+                update.main()
+            wait.assert_called_once_with(123)
+            restart.assert_called_once_with(root)
+            install.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

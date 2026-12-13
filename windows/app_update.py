@@ -97,6 +97,18 @@ def prepare_update(release: dict[str, str], updates: Path) -> Path:
         raise
 
 
+def latest_manual_release() -> dict[str, str]:
+    """Check both channels on an explicit manual request; prefer Stable on ties."""
+    stable = latest_release()
+    try:
+        preview = latest_preview_release()
+    except ValueError as error:
+        if str(error) != "No compatible published Preview release is available":
+            raise
+        return stable
+    return preview if version_tuple(preview["tag"]) > version_tuple(stable["tag"]) else stable
+
+
 def extract_release(archive: Path, destination: Path, tag: str) -> Path:
     with zipfile.ZipFile(archive) as bundle:
         members = bundle.infolist()
@@ -478,11 +490,26 @@ def restart(root: Path):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--source", required=True, type=Path)
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--restart-only", action="store_true")
     parser.add_argument("--parent-pid", required=True, type=int)
     parser.add_argument("--log", required=True, type=Path)
     args = parser.parse_args()
+    if args.restart_only == (args.source is not None):
+        parser.error("Select exactly one of --source or --restart-only")
     args.log.parent.mkdir(parents=True, exist_ok=True)
+    if args.restart_only:
+        with args.log.open("a", encoding="utf-8") as log:
+            try:
+                if not (args.root / ".venv/Scripts/pythonw.exe").is_file() or not (args.root / "windows/MyCompBot.py").is_file():
+                    raise ValueError("Existing MyComp Bot launch files unavailable")
+                wait_for_parent(args.parent_pid)
+                restart(args.root)
+                print("Requested MyComp Bot restart from existing installation", file=log, flush=True)
+            except Exception as error:
+                print(f"Restart failed: {error}", file=log, flush=True)
+                ctypes.windll.user32.MessageBoxW(None, f"Restart failed: {error}\nLog: {args.log}", "MyComp Bot restart", 0x10)
+        return
     running = False
     parent_exited = False
     with args.log.open("a", encoding="utf-8") as log:

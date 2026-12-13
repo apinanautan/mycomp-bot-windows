@@ -1198,7 +1198,7 @@ class MyCompBot(tk.Tk):
         )
         self.remote_account_note.grid(row=2, column=0, sticky="ew", pady=(4, 0))
 
-        ttk.Button(frame, style="MyComp.TButton", text="Update MyComp Bot", command=self._request_update).grid(row=17, column=1, sticky="w", pady=(10, 0))
+        ttk.Button(frame, style="MyComp.TButton", text="Check Updates", command=self._request_update).grid(row=17, column=1, sticky="w", pady=(10, 0))
         ttk.Button(frame, style="MyComp.TButton", text="Repair Tailscale now", command=lambda: self._request_tailscale_check(manual=True)).grid(row=17, column=2, sticky="e", pady=(10, 0))
         ttk.Label(frame, style="MyComp.TLabel", textvariable=self.update_status, wraplength=600).grid(row=18, column=0, columnspan=3, sticky="w", pady=(6, 0))
         ttk.Label(frame, style="MyComp.TLabel", text="Mouse/keyboard actions require Elevated. Accessibility uses Windows UI Automation; screen capture uses native Win32 capture. OCR uses RapidOCR with ONNX Runtime. Tailscale provides the public HTTPS connection.", wraplength=700).grid(row=19, column=0, columnspan=3, sticky="w", pady=(12, 0))
@@ -1222,15 +1222,24 @@ class MyCompBot(tk.Tk):
             return
         self._update_automatic = automatic
         self._update_preview = bool(preview and not automatic)
+        self._update_manual_both = not automatic and not preview
         self.update_busy = True
-        self.update_status.set("Checking Preview releases..." if self._update_preview else "Checking stable releases...")
+        self.update_status.set("Checking Stable and Preview releases..." if self._update_manual_both else
+                               "Checking Preview releases..." if self._update_preview else "Checking stable releases...")
         threading.Thread(target=self._check_update_worker, daemon=True, name="mycomp-update-check").start()
 
     def _check_update_worker(self) -> None:
         try:
             preview = self.__dict__.get("_update_preview", False)
             automatic = self.__dict__.get("_update_automatic", False)
-            release = app_update.latest_preview_release() if preview and not automatic else app_update.latest_release()
+            if automatic:
+                release = app_update.latest_release()
+            elif preview:
+                release = app_update.latest_preview_release()
+            elif self.__dict__.get("_update_manual_both", False):
+                release = app_update.latest_manual_release()
+            else:
+                release = app_update.latest_release()
             newest = app_update.version_tuple(release["tag"])
             installed = app_update.version_tuple(APP_VERSION)
             if newest == installed and (ROOT / ".git").is_dir():
@@ -1291,14 +1300,15 @@ class MyCompBot(tk.Tk):
                         f"MyComp Bot {value['tag']} is already the latest release.\n\n"
                         "Install a separate managed app copy now? Future updates will "
                         "work without touching this Git checkout."
-                        if same_release else f"Install {value['tag']} automatically?"
+                        if same_release else f"Install {value['tag']} ({'Preview' if value.get('channel') == 'preview' else 'Stable'})?"
                     )
                     prompt += ("\n\nMyComp Bot will download the release, create a separate "
                                "managed app copy, then close and reopen the app. Your Git "
                                "checkout and local changes will not be overwritten. "
                                "Existing user settings are kept.")
+                    prompt += "\n\nSave your current work and finish active jobs before continuing."
                     if value.get("channel") == "preview":
-                        prompt += "\n\nThis is a Preview release. Save your current work and finish active jobs before continuing. Stable automatic updates remain unchanged."
+                        prompt += "\n\nThis is an opt-in Preview release, not fully production-tested. Stable automatic updates remain unchanged."
                     if messagebox.askyesno("MyComp Bot update", prompt):
                         self.update_status.set(f"Downloading {value['tag']}...")
                         threading.Thread(target=self._prepare_update_worker, args=(value,), daemon=True).start()
@@ -2015,22 +2025,52 @@ class MyCompBot(tk.Tk):
         draw.text((18, 18), "MC", fill="white")
         return image
 
-    def _setup_tray(self) -> None:
-        menu = pystray.Menu(
-            pystray.MenuItem("Open MyComp Bot", lambda icon, item: self.after(0, self._show_from_tray), default=True),
+    def _restart_application(self) -> None:
+        """Restart only MyComp Bot after its own normal shutdown."""
+        if self.update_busy or getattr(self, "_closing", False):
+            messagebox.showinfo("MyComp Bot restart", "Finish the current update before restarting.")
+            return
+        if not messagebox.askyesno("Restart MyComp Bot",
+                "Restart MyComp Bot now?\n\nAI connections will be interrupted. Save your work and finish active jobs first. iClone and other applications will not be closed."):
+            return
+        try:
+            if not (ROOT / ".venv/Scripts/pythonw.exe").is_file():
+                raise ValueError("MyComp Bot launch environment is unavailable")
+            folder = APP_DATA / "updates"
+            folder.mkdir(parents=True, exist_ok=True)
+            helper = folder / f"restart-{uuid.uuid4().hex}.py"
+            shutil.copy2(Path(app_update.__file__), helper)
+            subprocess.Popen([
+                str(getattr(sys, "_base_executable", sys.executable)), str(helper),
+                "--root", str(ROOT), "--restart-only", "--parent-pid", str(os.getpid()),
+                "--log", str(APP_DATA / "update.log"),
+            ], cwd=str(APP_DATA), creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+        except Exception as error:
+            messagebox.showerror("MyComp Bot restart", str(error))
+            return
+        self._quit()
+
+    def _tray_menu(self):
+        more = pystray.Menu(
             pystray.MenuItem("Tunnel / API key", lambda icon, item: self.after(0, self._openai_tunnel_settings)),
             pystray.MenuItem("Tools / MCP", lambda icon, item: self.after(0, self._show_tool_inventory)),
             pystray.MenuItem("Instructions", lambda icon, item: self.after(0, self._show_instructions)),
-            pystray.MenuItem("Update MyComp Bot", lambda icon, item: self.after(0, self._request_update)),
-            pystray.MenuItem("Check Preview Updates", lambda icon, item: self.after(0, lambda: self._request_update(preview=True))),
             pystray.MenuItem("Repair Tailscale now", lambda icon, item: self.after(0, lambda: self._request_tailscale_check(manual=True))),
             pystray.MenuItem("AutoFix Tailscale", lambda icon, item: self.after(0, self._toggle_tailscale_autofix), checked=lambda item: self.tailscale_autofix),
             pystray.MenuItem("Start Remote Desktop Commander now", lambda icon, item: self.after(0, lambda: self._start_remote_commander(manual=True))),
             pystray.MenuItem("Start Remote Desktop Commander automatically", lambda icon, item: self.after(0, lambda: self._toggle_remote_commander_autostart(not self.remote_commander_autostart_enabled)), checked=lambda item: self.remote_commander_autostart_enabled),
             pystray.MenuItem("Report Error on GitHub", lambda icon, item: webbrowser.open(ISSUE_URL)),
+        )
+        return pystray.Menu(
+            pystray.MenuItem("Open MyComp Bot", lambda icon, item: self.after(0, self._show_from_tray), default=True),
+            pystray.MenuItem("Check Updates", lambda icon, item: self.after(0, self._request_update)),
+            pystray.MenuItem("Restart MyComp Bot", lambda icon, item: self.after(0, self._restart_application)),
+            pystray.MenuItem("More", more),
             pystray.MenuItem("Exit", lambda icon, item: self.after(0, self._quit)),
         )
-        self.tray_icon = pystray.Icon("MyCompBot", self._tray_image(), "MyComp Bot - Running", menu)
+
+    def _setup_tray(self) -> None:
+        self.tray_icon = pystray.Icon("MyCompBot", self._tray_image(), "MyComp Bot - Running", self._tray_menu())
         self.tray_icon.run_detached()
 
     def _hide_to_tray(self) -> None:
