@@ -82,7 +82,7 @@ class WindowsMcpExtensionTests(unittest.TestCase):
     def test_diagnostics_excludes_secrets(self):
         result = self.call("diagnostics")
         item = result["results"][0]
-        self.assertEqual(item["tool_count"], 19)
+        self.assertEqual(item["tool_count"], 21)
         self.assertEqual(item["tool_count"], len(item["tools"]))
         self.assertCountEqual(item["tools"], TOOL_NAMES)
         self.assertIn("safe_hair", item["tools"])

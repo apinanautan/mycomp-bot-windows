@@ -97,7 +97,7 @@ def _params(tool: str, a: dict[str, Any]) -> dict[str, Any]:
     return p
 
 
-def observe_call(runtime, function, arguments, *, tool_name=None, batch_index=None):
+def observe_call(runtime, function, arguments, *, tool_name=None, batch_index=None, client_key=""):
     """Called inside the actual queue worker, after the existing admission gate.
     A skipped call never emits a fictitious command start.
     """
@@ -106,10 +106,11 @@ def observe_call(runtime, function, arguments, *, tool_name=None, batch_index=No
     scope = scope_from(arguments.get("metadata"))
     params = _params(tool, arguments)
     parent = _CURRENT.get()
+    client_key = client_key or (parent.get("client_key", "") if parent else "")
     linkage = {}
     if batch_index is not None and parent:
         linkage = {"parent_call_id": parent["call_id"], "batch_index": batch_index}
-    ctx = {"call_id": call_id, "tool": tool, "scope": scope, "parameters": params, **linkage}
+    ctx = {"call_id": call_id, "tool": tool, "scope": scope, "parameters": params, "client_key": client_key, **linkage}
     if tool == "shell" and arguments.get("operation", "run") == "run" and scope.get("display_safe"):
         args = arguments.get("arguments") or []
         # Opt-in does not permit credential logging. Keep the actual argv
@@ -129,7 +130,7 @@ def observe_call(runtime, function, arguments, *, tool_name=None, batch_index=No
     def record(event, **fields):
         try:
             runtime._record(event, source="dino_mcp", call_id=call_id, tool=tool,
-                            scope=scope, **linkage, **fields)
+                            scope=scope, client_key=client_key, dry_run=arguments.get("dry_run") is True, **linkage, **fields)
         except Exception:
             # Observability must never alter execution or retry a real write.
             pass

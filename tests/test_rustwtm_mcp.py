@@ -75,7 +75,7 @@ class RustWTMTests(unittest.TestCase):
                 owner_consent_token=None,auth_mode="none",permission_level="normal"))
             try:
                 catalog={tool.name:tool for tool in asyncio.run(server.list_tools())}
-                self.assertEqual(len(catalog),19)
+                self.assertEqual(len(catalog),21)
                 self.assertEqual(set(catalog["safe_hair"].inputSchema["properties"]["action"]["enum"]),{"status","generate"})
                 safe_hair=server._tool_manager.get_tool("safe_hair").fn
                 status=asyncio.run(safe_hair(action="status"))

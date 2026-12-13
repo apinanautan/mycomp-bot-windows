@@ -13,6 +13,7 @@ import mimetypes
 import os
 import shutil
 import socket
+import sys
 import time
 import uuid
 import urllib.error
@@ -39,6 +40,7 @@ from .gen_image import run_gen_image
 from .shared_instructions import read_shared
 from .capabilities import CapabilityRegistry, close_workers, worker_snapshot
 from .config import CLIENT_ID, Settings
+from . import tool_router as router
 from .database import Database
 from .filesystem import Filesystem
 from .jobs import Shell
@@ -93,7 +95,9 @@ def skills_instructions(root: Path | None = None) -> str:
         f"Read current guidance at {catalog['source']} when skills are missing or outdated. "
         f"Refresh the existing connector or update skills only through the approved mechanism. "
         f"Use iclone_native and rustwtm where available; query status first. "
-        f"Use batch_execute to combine steps. Never print tokens or secrets."
+        f"For ordinary user requests, choose find_tools by task or call_tool(query=..., arguments=exact scope/typed task); do not ask the user for tool names. "
+        f"Auto-detect an allowed Studio installation when unique. For iClone camera, pose and progress save, use the canonical worksheet batch route, explicit execution only for authorized work, no render. If a client exposes an older tool catalogue, use the existing authorized Story Tools or typed CLI path, not a new plugin or weaker permissions. "
+        f"Use exact workspace.intent for production GUI guards; do not infer permission from route hints. Use batch_execute for independent steps. Never print tokens or secrets."
     )
 
 
@@ -405,9 +409,23 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
             # metadata cannot bypass the per-user concurrency boundary.
             token = get_access_token()
             user = str(getattr(token, "client_id", None) or "local-owner")
+            identity = router.client_identity(token, policy.effective_level())
+            client_key = identity["learning_key"]
+
+            def invoke():
+                blocked = router.guard(function.__name__, arguments) if policy.allows("normal") else None
+                if blocked:
+                    runtime._record("workspace_tool_guarded", tool=function.__name__,
+                                    intent=blocked["intent"], suggested_tool=blocked["suggested_tool"])
+                    return envelope(request_id=arguments.get("request_id"), status="failed",
+                                    error={"code": "ROUTE_REQUIRED", "message": blocked["reason"],
+                                           "retryable": False, "backend": function.__name__,
+                                           "suggested_tool": blocked["suggested_tool"]},
+                                    results=[blocked])
+                return observe_call(runtime, function, arguments, client_key=client_key)
+
             return await resources.tool_queue.execute(
-                user, function.__name__,
-                lambda: asyncio.to_thread(observe_call, runtime, function, arguments),
+                user, function.__name__, lambda: asyncio.to_thread(invoke),
                 request_id=arguments.get("request_id"),
             )
         return run
@@ -492,6 +510,11 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                 try:
                     if not isinstance(step, dict) or "steps" in step:
                         raise ValueError("each batch step must be one action; nested steps are not allowed")
+                    blocked = router.guard(str(kind), step, allow_dry_run=False)
+                    if blocked:
+                        runtime._record("workspace_tool_guarded", tool=kind, intent=blocked["intent"],
+                                        suggested_tool=blocked["suggested_tool"])
+                        raise PermissionError(blocked["reason"] + " Route: " + blocked["suggested_tool"])
                     if kind == "shell":
                         if step.get("operation", "run") != "run":
                             raise ValueError("batch shell steps support operation=run only")
@@ -799,7 +822,7 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                     "available": False, "write_enabled": False,
                     "reason": str(error),
                     "setup": "Optional iClone 8 add-on: scripts/Install-iClone-Native-Bridge.ps1. "
-                             "Dino's other tools work without iClone."
+                             "MyComp Bot's other tools work without iClone."
                 }], started=started)
             data = {**data, "write_enabled": False}
             if action == "status":
@@ -855,6 +878,14 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
                 "tools": list(TOOL_NAMES),
                 "skill_catalog": skill_catalog(),
                 "shared_instructions": read_shared(settings.config_dir or settings.data_dir),
+                "tool_routing": {
+                    "discovery": "find_tools", "dispatch": "call_tool", "task_query": True,
+                    "studio": "Unique allowed root auto-detected; exact scope required; canonical worksheet gates retained",
+                    "production_tasks": ["camera", "pose", "progress save"],
+                    "requires_typed_edits": True, "execute_default": False,
+                    "client_catalogue_verified": False,
+                    "legacy_client": "If the new tools are absent, use the existing authorized Story Tools or typed shell CLI route; refresh the existing connector through the approved mechanism. No new plugin or permission change."
+                },
                 "verification": {
                     "checked_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "scope": "server snapshot only; client catalogue, optional calls and project results require separate checks",
@@ -1294,6 +1325,179 @@ def build_server(settings: Settings | None = None, resources: EngineResources | 
             return envelope(request_id=request_id, results=[result], resource_uris=uris, started=started)
         except Exception as error:
             return failed(error, request_id=request_id, started=started, backend="vision")
+
+
+    async def existing_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        # Original FastMCP validation, queue, permission checks and observation.
+        return router.decode_result(await mcp.call_tool(name, arguments))
+
+    def auto_studio() -> dict[str, Any] | None:
+        if not settings.allow_shell or not policy.allows("full"):
+            return None
+        roots = router.default_studio_roots(settings.allowed_roots)
+        if len(roots) != 1:
+            return None
+        return {"root": str(roots[0]), "python": sys.executable}
+
+    async def studio_call(studio: dict[str, Any], argv: list[str], *, write: bool = False,
+                          scope: dict[str, Any] | None = None, intent: str = "") -> dict[str, Any]:
+        # Explicit project and interpreter only; the original shell policy applies.
+        if set(studio) != {"root", "python"} or not all(isinstance(v, str) and v for v in studio.values()):
+            raise ValueError("studio requires exact root and python executable")
+        policy.require("full", "explicit Studio CLI adapter")
+        root = files.resolve(studio["root"], must_exist=True)
+        configured_root = os.environ.get("ICLONE_PROJECT_ROOT")
+        if configured_root and Path(configured_root).resolve() != root:
+            raise PermissionError("Existing ICLONE_PROJECT_ROOT does not match selected Studio project")
+        python = Path(studio["python"])
+        if not root.is_dir() or not python.is_absolute() or not python.is_file():
+            raise ValueError("Studio root or Python executable unavailable")
+        entry = files.resolve(str(root / argv[3]))
+        script = entry.resolve(strict=True)
+        files.resolve(str(script))  # re-check the resolved target against the existing policy
+        if not script.is_relative_to(root) or not script.is_file():
+            raise ValueError("Registered Studio entrypoint unavailable or outside the selected root")
+        args = [*argv[:3], str(script), *argv[4:]]
+        shell_args = {"executable": str(python), "arguments": args,
+            "cwd": str(root), "execution": "foreground", "timeout_seconds": 120 if write else 20,
+            "max_output_bytes": min(settings.max_output_bytes, 64000)}
+        if scope is not None:
+            labels = router.exact_scope(scope.get("story"), scope.get("part"))
+            labels["intent"] = intent
+            if isinstance(scope.get("workspace"), dict):
+                labels.update({k: v for k, v in scope["workspace"].items()
+                               if k in {"run_id", "task_id", "label", "reason"}})
+            shell_args["metadata"] = {"workspace": labels}
+        result = await existing_call("shell", shell_args)
+        rows = result.get("results", [])
+        row = rows[0].get("result", {}) if rows and isinstance(rows[0], dict) else {}
+        if result.get("status") != "completed" or row.get("state") != "finished" or row.get("exit_code") != 0 or row.get("stdout_truncated"):
+            return {"status": "blocked", "reason": "Existing shell/Studio command did not return a complete successful receipt", "receipt": result}
+        try:
+            data = json.loads(row.get("stdout", ""))
+        except (TypeError, ValueError):
+            return {"status": "blocked", "reason": "Studio returned non-JSON output", "receipt": result}
+        return {"status": "returned", "receipt": {"request_id": result.get("request_id"),
+                "task_id": result.get("task_id"), "exit_code": row.get("exit_code")},
+                "data": data, "qa_verified": False}
+
+    @mcp.tool(description="Find matching registered MyComp tool schemas on demand; optional explicit Studio root/python invokes its existing catalogue with original full shell permission. Returns readiness probes, route hints and optional existing shared instructions. Never grants permissions or edits scenes.")
+    async def find_tools(query: str = "", intent: str = "", limit: Annotated[int, Field(ge=1, le=20)] = 6,
+                         studio: dict[str, Any] | None = None, include_context: bool = False,
+                         studio_scope: dict[str, Any] | None = None, check_status: bool = False,
+                         claimed_type: str = "", display_name: str = "",
+                         request_id: str | None = None) -> dict[str, Any]:
+        started = time.monotonic()
+        try:
+            policy.require("normal", "find_tools")
+            if len(query) > 240 or (intent and intent not in router.INTENTS):
+                raise ValueError("Invalid query or intent")
+            selected_intent = intent or router.infer_intent(query)
+            if studio is None and (studio_scope is not None or selected_intent in router.STUDIO_ACTIONS):
+                studio = auto_studio()
+            identity = router.client_identity(get_access_token(), policy.effective_level(), claimed_type, display_name)
+            key = identity.pop("learning_key")
+            stats = router.history_stats(runtime.logs(1000)["entries"], key) if key else {}
+            found = router.discover(await mcp.list_tools(), query, selected_intent, policy.allows, settings.allow_shell, stats, limit)
+            if check_status:
+                probes = [row for row in found if row.get("probe")][:2]
+                for row in probes:
+                    check = await existing_call(row["name"], row["probe"])
+                    row["runtime_status"] = router.probe_state(check)
+                    row["probe_request_id"] = check.get("request_id")
+                found.sort(key=lambda row: row["runtime_status"] in {"unavailable", "status_failed"})
+            result = {"tools": found, "identity": identity, "selected_intent": selected_intent or None,
+                      "route_hints": list(router.INTENTS.get(selected_intent, ())),
+                      "learning_scope": "verified OAuth registration only; no shared-channel or QA inference",
+                      "delegation": {"available": False, "reason": "No verified client delegation route; use explicitly assigned existing worker workflow"},
+                      "memory": {"source": "existing project STATE/HANDOFF via allowed-root filesystem; no chat import"}}
+            if include_context:
+                result["skills"] = skill_catalog()
+                result["shared_instructions"] = read_shared(settings.config_dir or settings.data_dir)
+            if selected_intent in router.STUDIO_ACTIONS or studio_scope is not None:
+                result["production_route"] = {"tool": "call_tool", "query": query, "studio_available": studio is not None,
+                    "scope_required": ["story", "part"], "execute_default": False,
+                    "note": "Use exact typed scope and existing worksheet; no user prompt syntax required. Never infer edits or approval."}
+            if studio_scope is not None:
+                if studio is None or set(studio_scope) - {"story", "part"}:
+                    raise ValueError("Exact Studio root/python and story/part required; auto-detection unavailable or ambiguous")
+                argv = router.studio_args("central_work_standard", {**studio_scope, "action": "producer_next"})
+                packet = await studio_call(studio, argv, scope=studio_scope, intent=selected_intent)
+                if packet["status"] == "returned":
+                    result["worksheet"] = {"status": "read_only", "receipt": packet["receipt"],
+                        "packet": router.worksheet_routes(packet["data"], studio_scope),
+                        "qa_verified": False, "render_authorized": False}
+                else:
+                    result["worksheet"] = packet
+            if studio is not None and query.strip():
+                lookup = router.STUDIO_CATALOG_QUERIES.get(selected_intent, query)
+                remote = await studio_call(studio, ["-B", "-X", "utf8", "scripts/workspace_tool_catalog.py", "search", lookup])
+                if remote.get("status") == "returned":
+                    result["studio"] = {"status": "catalogue_read", "receipt": remote["receipt"],
+                                        "warning": remote["data"].get("warning"),
+                                        "tools": router.catalog_rows(remote["data"], limit)}
+                else:
+                    result["studio"] = remote
+            if studio is not None and not query.strip() and studio_scope is None:
+                raise ValueError("Explicit Studio catalogue search requires a query or exact scope")
+            return envelope(request_id=request_id, results=[result], started=started)
+        except Exception as error:
+            return failed(error, request_id=request_id, started=started, backend="find_tools")
+
+    @mcp.tool(description="Invoke an original tool by name OR supply a normal-language query with exact story/part and typed edits for a Studio task. The engine selects the existing worksheet route for camera, pose or progress save. Defaults to read/structural validation; execute=true requires authorized scope and original full shell/gate checks. No arbitrary commands, render, automatic fallback or retry.")
+    async def call_tool(name: str = "", arguments: dict[str, Any] | None = None, studio: dict[str, Any] | None = None,
+                        request_id: str | None = None, query: str = "", execute: bool = False) -> dict[str, Any]:
+        started = time.monotonic()
+        try:
+            policy.require("normal", "call_tool")
+            arguments = {} if arguments is None else arguments
+            if query:
+                if name or len(query) > 240:
+                    raise ValueError("Use either exact tool name or a bounded natural-language query")
+                intent, params = router.production_request(query, arguments, execute)
+                policy.require("full", "production task query")
+                if not settings.allow_shell:
+                    raise PermissionError("Existing shell execution is disabled")
+                studio = studio or auto_studio()
+                if studio is None:
+                    raise ValueError("No unique allowed Studio installation; use explicit root/python or original connector")
+                mutating = params["action"] == "execute_batch" and not params["batch"]["dry_run"]
+                try:
+                    result = await studio_call(studio, router.production_argv(params), write=mutating,
+                                               scope=params, intent=intent)
+                    if result["status"] != "returned":
+                        return envelope(request_id=request_id, status="failed", changed=mutating,
+                                        results=[result], warnings=["Uncertain result: inspect existing receipt; do not replay."], started=started)
+                    state, ok = router.production_result(result["data"], params)
+                except Exception as error:
+                    if not mutating:
+                        raise
+                    # Never present an uncertain write response as unchanged.
+                    return envelope(request_id=request_id, status="failed", changed=True,
+                                    error={"code": "UNVERIFIED_WRITE", "message": str(error), "retryable": False,
+                                           "backend": "studio", "suggested_tool": None},
+                                    warnings=["Inspect original worksheet receipt and native state before retry."], started=started)
+                result.update(route="studio.central_work_standard", selected_intent=intent,
+                              outcome=state, qa_verified=False, render_authorized=False)
+                return envelope(request_id=request_id, status="completed" if ok else "failed",
+                                changed=mutating, results=[result], started=started,
+                                warnings=["A completed batch is not whole-part QA or render approval."])
+            if execute:
+                raise ValueError("execute is only valid for a task query; original typed tools keep their own schema")
+            if name in router.DIRECT_NAMES and studio is None:
+                return await existing_call(name, arguments)
+            if name.startswith("studio."):
+                studio = studio or auto_studio()
+                if studio is None:
+                    raise ValueError("No unique allowed Studio installation; use explicit root/python or original connector")
+                argv = router.studio_args(name.removeprefix("studio."), arguments)
+                result = await studio_call(studio, argv)
+                return envelope(request_id=request_id, status="completed" if result["status"] == "returned" else "failed",
+                                results=[result], started=started)
+            raise ValueError("Unknown, retired, recursive or mismatched tool route")
+        except Exception as error:
+            return failed(error, request_id=request_id, started=started, backend="call_tool")
+
 
     @mcp.resource("mycomp://status", mime_type="application/json")
     def status_resource() -> dict[str, Any]:

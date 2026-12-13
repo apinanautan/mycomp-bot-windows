@@ -20,4 +20,6 @@ TOOL_NAMES = (
     "rustwtm",
     "safe_hair",
     "gen_image",
+    "find_tools",
+    "call_tool",
 )

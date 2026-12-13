@@ -162,7 +162,7 @@ class HTTPIntegrationTests(unittest.TestCase):
             self.assertEqual(tools.status_code, 200, tools.text)
             names = {tool["name"] for tool in tools.json()["result"]["tools"]}
             self.assertEqual(names, set(TOOL_NAMES))
-            self.assertEqual(len(names), 19)
+            self.assertEqual(len(names), 21)
 
             # A saved owner rule is available to an authorized client without
             # restarting the server; it is never published on /health.
@@ -185,6 +185,34 @@ class HTTPIntegrationTests(unittest.TestCase):
             self.assertEqual(set(snapshot["tools"]), names)
             self.assertNotIn(marker, client.get("/health").text)
             self.assertNotIn(marker, initialized.text)
+
+            # Additive router tools use the same authenticated HTTP endpoint.
+            (self.root / "router-http.txt").write_text("http routing proof", encoding="utf-8")
+            def routed(name, arguments, headers=authenticated_headers):
+                return client.post("/mcp", headers=headers, json={"jsonrpc":"2.0","id":41,
+                    "method":"tools/call","params":{"name":name,"arguments":arguments}})
+            def payload(response):
+                self.assertEqual(response.status_code, 200, response.text)
+                body=response.json()["result"]
+                return body.get("structuredContent") or json.loads(body["content"][0]["text"])
+            denied_router=routed("find_tools",{"query":"filesystem"},protocol_headers)
+            self.assertEqual(denied_router.status_code,401)
+            discovery=payload(routed("find_tools",{"query":"filesystem","intent":"file.read",
+                "include_context":True,"claimed_type":"Dot","display_name":"other name"}))
+            self.assertEqual(discovery["status"],"completed",discovery)
+            self.assertEqual(discovery["results"][0]["tools"][0]["name"],"filesystem")
+            self.assertEqual(discovery["results"][0]["identity"]["client_type"],"Unknown Client")
+            self.assertFalse(discovery["results"][0]["identity"]["type_verified"])
+            self.assertEqual(discovery["results"][0]["shared_instructions"],saved)
+            actual=payload(routed("call_tool",{"name":"filesystem","arguments":{
+                "operation":"read","path":str(self.root/"router-http.txt")}}))
+            direct=payload(routed("filesystem",{"operation":"read","path":str(self.root/"router-http.txt")}))
+            self.assertEqual(actual["status"],"completed",actual)
+            self.assertEqual(actual["results"],direct["results"])
+            protected=payload(routed("call_tool",{"name":"filesystem","arguments":{
+                "operation":"read","path":str(self.settings.data_dir/"state.sqlite3")}}))
+            self.assertEqual(protected["status"],"failed",protected)
+            self.assertEqual(routed("call_tool",{"name":"filesystem","arguments":{}},protocol_headers).status_code,401)
 
             resource_list = client.post(
                 "/mcp", headers=authenticated_headers,
@@ -269,7 +297,7 @@ class HTTPIntegrationTests(unittest.TestCase):
             self.assertEqual(tools.status_code, 200, tools.text)
             names = {tool["name"] for tool in tools.json()["result"]["tools"]}
             self.assertEqual(names, set(TOOL_NAMES))
-            self.assertEqual(len(names), 19)
+            self.assertEqual(len(names), 21)
 
             status_response = client.post(
                 "/mcp", headers=protocol_headers,
